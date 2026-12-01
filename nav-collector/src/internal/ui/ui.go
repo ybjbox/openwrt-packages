@@ -147,6 +147,7 @@ func Serve(cfg *config.Config, authMode string, statusFn func() push.StatusSnaps
 				"source":            uciGet("main", "source"),
 				"interval":          uciGet("main", "interval"),
 				"checks":            uciGet("main", "checks"),
+				"report_wan_ips":    uciGet("main", "report_wan_ips"),
 			},
 			"self": map[string]string{
 				"id": uciGet("self", "id"), "name": uciGet("self", "name"),
@@ -190,7 +191,7 @@ func Serve(cfg *config.Config, authMode string, statusFn func() push.StatusSnaps
 		}
 		// 仅允许白名单字段；值不允许换行（UCI 单行约束）
 		allowed := map[string]map[string]bool{
-			"main":       {"push_url": true, "push_username": true, "push_password": true, "source": true, "interval": true, "checks": true},
+			"main":       {"push_url": true, "push_username": true, "push_password": true, "source": true, "interval": true, "checks": true, "report_wan_ips": true},
 			"self":       {"id": true, "name": true, "traffic_iface": true, "fwx": true},
 			"openclash":  {"enabled": true, "host": true, "api_port": true, "api_secret": true},
 			"nas":        {"enabled": true, "host": true, "user": true, "key_file": true, "logs": true},

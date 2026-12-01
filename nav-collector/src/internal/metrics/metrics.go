@@ -64,4 +64,5 @@ type Snapshot struct {
 	Alerts           []Alert         `json:"alerts"`
 	ResolvedAlertIDs []string        `json:"resolved_alert_ids,omitempty"`
 	Logs             *LogPayload     `json:"logs,omitempty"`
+	WanIPs           []string        `json:"wan_ips,omitempty"`
 }

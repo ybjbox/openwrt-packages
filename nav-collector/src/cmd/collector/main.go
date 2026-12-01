@@ -169,16 +169,38 @@ func main() {
 		devices = append(devices, dp)
 	}
 
+	// 路由器本机出口公网 IP 探针（优先 ubus/WAN 口，缺失协议栈时绕过代理直连探测，5 分钟缓存）
+	reportWan := cfg.Push.WanIPsEnabled()
+	if v := os.Getenv("NAV_REPORT_WAN_IPS"); v != "" {
+		if b, perr := strconv.ParseBool(v); perr == nil {
+			reportWan = b
+		}
+	}
+	var wanProbe *probe.WanIPProbe
+	if reportWan {
+		wanProbe = probe.NewWanIP(probe.WanIPOptions{
+			WANIface: cfg.Self.TrafficIface,
+			UseUbus:  cfg.Self.Fwx || cfg.Self.Kind == "router",
+		})
+	}
+
 	// 设备离线判定（连续失败）
 	offlineCount := map[string]int{}
 
-	collect := func() *metrics.Snapshot {
+	collect := func(syncWan bool) *metrics.Snapshot {
 		now := time.Now().UnixMilli()
 		source := cfg.Push.Source
 		if source == "" {
 			source = cfg.Self.ID
 		}
 		snap := &metrics.Snapshot{TS: now, Source: source, Devices: []metrics.DeviceSample{}, Services: []metrics.ServiceStatus{}}
+		if wanProbe != nil {
+			if syncWan {
+				snap.WanIPs = wanProbe.CollectSync()
+			} else {
+				snap.WanIPs = wanProbe.Collect()
+			}
+		}
 
 		// 本机（插件模式：self 即路由器自身；fwx 增强 FanchmWrt 状态）
 		if local != nil {
@@ -284,7 +306,7 @@ func main() {
 
 	if *once {
 		refreshRemote()
-		snap := collect()
+		snap := collect(true)
 		out, _ := json.MarshalIndent(snap, "", "  ")
 		fmt.Println(string(out))
 		pusher.Send(snap)
@@ -292,6 +314,10 @@ func main() {
 	}
 
 	log.Printf("NAV 采集器启动：推送 %s（间隔 %s），设备 %d 个", cfg.Push.URL, cfg.Push.Interval, len(devices))
+	if wanProbe != nil {
+		// 后台预热直连出口 IP 缓存，不阻塞主循环首轮采集
+		wanProbe.Collect()
+	}
 	refreshRemote()
 	go func() {
 		t := time.NewTicker(10 * time.Minute)
@@ -328,7 +354,7 @@ func main() {
 	t := time.NewTicker(cfg.Push.Interval)
 	defer t.Stop()
 	for {
-		snap := collect()
+		snap := collect(false)
 		pusher.Send(snap)
 		select {
 		case <-ctx.Done():

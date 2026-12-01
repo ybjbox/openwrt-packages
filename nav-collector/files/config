@@ -13,6 +13,8 @@ config main 'main'
 	option interval '60'
 	# 导航卡片 TCP 探活（单采集器方案下由本插件执行）
 	option checks '1'
+	# 家庭宽带直连出口 IPv4/IPv6 上报（供前端自动识别内外网访问，默认开启）
+	option report_wan_ips '1'
 
 config self 'self'
 	option id 'router'

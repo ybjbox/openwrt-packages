@@ -181,6 +181,12 @@ return view.extend({
 			_('开启后由本插件对云端下发的服务端口执行 TCP 连通性探活'));
 		o.depends('enabled', '1');
 
+		o = s.option(form.Flag, 'report_wan_ips', _('直连出口 IP 上报'),
+			_('开启后自动获取家庭宽带真实公网 IPv4/IPv6 并随快照上报（默认开启），供前端自动识别内外网访问'));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('enabled', '1');
+
 		o = s.option(form.Value, 'source', _('实例标识'),
 			_('云端多源分桶标识；主路由保持 router'));
 		o.default = 'router';

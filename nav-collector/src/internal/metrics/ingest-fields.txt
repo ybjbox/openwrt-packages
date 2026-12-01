@@ -39,3 +39,4 @@ tx_total
 uptime_s
 used_pct
 version
+wan_ips

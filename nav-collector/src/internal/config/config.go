@@ -10,12 +10,18 @@ import (
 )
 
 type PushConfig struct {
-	URL      string        `yaml:"url"`
-	Username string        `yaml:"username"` // 云端登录账号（调用 /api/collector/login 换取临时 JWT）
-	Password string        `yaml:"password"` // 云端登录密码
-	Source   string        `yaml:"source"`   // 采集器实例标识（多源云端分桶）；缺省用 self.id
-	Interval time.Duration `yaml:"interval"`
-	Timeout  time.Duration `yaml:"timeout"`
+	URL          string        `yaml:"url"`
+	Username     string        `yaml:"username"`       // 云端登录账号（调用 /api/collector/login 换取临时 JWT）
+	Password     string        `yaml:"password"`       // 云端登录密码
+	Source       string        `yaml:"source"`         // 采集器实例标识（多源云端分桶）；缺省用 self.id
+	ReportWanIPs *bool         `yaml:"report_wan_ips"` // 上报直连公网出口 IPv4/IPv6（默认 true）
+	Interval     time.Duration `yaml:"interval"`
+	Timeout      time.Duration `yaml:"timeout"`
+}
+
+// WanIPsEnabled 返回是否启用直连出口 IP 上报（未显式配置时默认开启）
+func (c PushConfig) WanIPsEnabled() bool {
+	return c.ReportWanIPs == nil || *c.ReportWanIPs
 }
 
 type MountConfig struct {

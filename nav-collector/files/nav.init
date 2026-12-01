@@ -20,13 +20,14 @@ gen_yaml() {
 	config_get enabled main enabled '1'
 	[ "$enabled" = "1" ] || return 1
 
-	local push_url push_username push_password source interval checks
+	local push_url push_username push_password source interval checks report_wan_ips
 	push_url=$(uciget main push_url '')
 	push_username=$(uciget main push_username '')
 	push_password=$(uciget main push_password '')
 	source=$(uciget main source 'router')
 	interval=$(uciget main interval '60')
 	checks=$(uciget main checks '1')
+	report_wan_ips=$(uciget main report_wan_ips '1')
 
 	local self_id self_name self_kind host_proc host_sys iface fwx
 	self_id=$(uciget self id 'router')
@@ -74,6 +75,7 @@ push:
   username: "$push_username"
   password: "$push_password"
   source: $source
+  report_wan_ips: $( [ "$report_wan_ips" = "1" ] && echo true || echo false )
   interval: ${interval}s
 self:
   id: $self_id
