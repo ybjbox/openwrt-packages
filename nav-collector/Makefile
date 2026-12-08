@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nav-collector
 PKG_VERSION:=0.2.1
-PKG_RELEASE:=12
+PKG_RELEASE:=13
 PKG_MAINTAINER:=NAV
 PKG_LICENSE:=MIT
 PKG_BUILD_DEPENDS:=golang/host
@@ -69,6 +69,11 @@ endef
 
 # Build/Configure 与 Build/Compile 由 golang-package.mk 在 GO_PKG 非空时自动
 # 挂上（见文件开头说明），这里不要再定义，否则容易漏掉 Configure 那一半。
+
+define Package/nav-collector/conffiles
+/etc/config/nav
+/etc/nav/
+endef
 
 define Package/nav-collector/install
 	$(call GoPackage/Package/Install/Bin,$(1))

@@ -24,15 +24,20 @@ var callServiceList = rpc.declare({
 	expect: { '': {} }
 });
 
-/* 敏感值字段：密码框且不明文回显；仅在输入新值时写回，留空不改动原值。 */
-function sensitiveOption(s, key, title, desc) {
+/* 敏感值字段：密码框且不明文回显；仅在输入新值时写回，留空或隐藏时不删除原值。 */
+function sensitiveOption(s, sectionName, key, title, desc) {
 	var o = s.option(form.Value, key, title, desc);
 	o.password = true;
-	o.placeholder = _('留空表示不修改');
+	o.rmempty = true;
+	o.retain = true;
+	o.placeholder = uci.get('nav', sectionName, key) ? _('已配置（留空保持不变）') : _('留空表示不修改');
 	o.cfgvalue = function() { return ''; };
 	o.write = function(section_id, value) {
 		if (value !== null && value !== undefined && String(value).length > 0)
 			return uci.set('nav', section_id, key, value);
+	};
+	o.remove = function() {
+		/* 留空或开关关闭时不删除已有敏感值 */
 	};
 	return o;
 }
@@ -156,14 +161,16 @@ return view.extend({
 			_('NAV 云端摄入接口，例如 https://nav.403333.xyz/api/ingest'));
 		o.datatype = 'string';
 		o.rmempty = false;
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Value, 'push_username', _('云端登录账号'),
 			_('NAV 网页端登录账号；采集器将自动登录换取短期推送令牌'));
 		o.datatype = 'string';
+		o.retain = true;
 		o.depends('enabled', '1');
 
-		o = sensitiveOption(s, 'push_password', _('云端登录密码'),
+		o = sensitiveOption(s, 'main', 'push_password', _('云端登录密码'),
 			_('与 NAV 账号对应的密码（PBKDF2 验证）；留空不修改'));
 		o.depends('enabled', '1');
 
@@ -171,6 +178,7 @@ return view.extend({
 			_('默认 60 秒；内存紧张设备可调至 120 秒'));
 		o.datatype = 'range(10,3600)';
 		o.default = '60';
+		o.retain = true;
 		o.value('30', _('30 秒'));
 		o.value('60', _('60 秒（推荐）'));
 		o.value('120', _('120 秒'));
@@ -179,18 +187,23 @@ return view.extend({
 
 		o = s.option(form.Flag, 'checks', _('导航卡片探活'),
 			_('开启后由本插件对云端下发的服务端口执行 TCP 连通性探活'));
+		o.default = '1';
+		o.rmempty = false;
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Flag, 'report_wan_ips', _('直连出口 IP 上报'),
 			_('开启后自动获取家庭宽带真实公网 IPv4/IPv6 并随快照上报（默认开启），供前端自动识别内外网访问'));
 		o.default = '1';
 		o.rmempty = false;
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Value, 'source', _('实例标识'),
 			_('云端多源分桶标识；主路由保持 router'));
 		o.default = 'router';
 		o.rmempty = false;
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		/* ---------- 2. 路由器本机 ---------- */
@@ -221,14 +234,16 @@ return view.extend({
 
 		o = s.option(form.Value, 'host', _('API 主机'));
 		o.default = '127.0.0.1';
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Value, 'api_port', _('外部控制端口'));
 		o.datatype = 'port';
 		o.default = '9090';
+		o.retain = true;
 		o.depends('enabled', '1');
 
-		o = sensitiveOption(s, 'api_secret', _('API Secret'),
+		o = sensitiveOption(s, 'openclash', 'api_secret', _('API Secret'),
 			_('OpenClash「外部控制」secret；未设置可留空'));
 		o.depends('enabled', '1');
 
@@ -241,23 +256,28 @@ return view.extend({
 
 		o = s.option(form.Value, 'host', _('SSH 主机与端口'),
 			_('格式 主机:端口，如 192.168.100.10:22'));
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Value, 'user', _('SSH 用户'),
 			_('建议为只读监控账号（如 monitor）'));
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Value, 'key_file', _('私钥文件路径'));
 		o.default = '/etc/nav/nas_ed25519';
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.Flag, 'logs', _('采集 NAS 系统日志'),
 			_('独立开关：开启后通过现有 SSH 通道读取最近 150 行 journalctl / syslog 并脱敏上报，用于云端 AI 联合诊断（需只读账号具备读取权限）'));
 		o.default = '0';
 		o.rmempty = false;
+		o.retain = true;
 		o.depends('enabled', '1');
 
 		o = s.option(form.DummyValue, '_keygen_hint', _('SSH 密钥指引'));
+		o.retain = true;
 		o.depends('enabled', '1');
 		o.cfgvalue = function() {
 			return _('请在路由器 SSH 执行 /etc/init.d/nav keygen 生成密钥对，并将输出的公钥添加到飞牛 NAS 的 authorized_keys');
@@ -299,7 +319,7 @@ return view.extend({
 			_('登录 :12900 本地状态页的账号名，默认 admin'));
 		o.default = 'admin';
 
-		o = sensitiveOption(s, 'password', _('本地登录密码'),
+		o = sensitiveOption(s, 'ui', 'password', _('本地登录密码'),
 			_('登录 :12900 页面所需密码；未设置则禁止在线修改配置，留空不修改'));
 
 		return m.render().then(function(mapEl) {
