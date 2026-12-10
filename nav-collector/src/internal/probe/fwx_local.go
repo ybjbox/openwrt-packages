@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ type FwxLocalProbe struct{}
 
 func NewFwxLocal() *FwxLocalProbe { return &FwxLocalProbe{} }
 
-func (p *FwxLocalProbe) callUbus(object, method, payload string) ([]byte, error) {
+func callLocalUbus(object, method, payload string) ([]byte, error) {
 	cmdName := os.Getenv("NAV_UBUS_CMD")
 	if cmdName == "" {
 		cmdName = "ubus"
@@ -32,6 +33,10 @@ func (p *FwxLocalProbe) callUbus(object, method, payload string) ([]byte, error)
 		return exec.CommandContext(ctx, cmdName, "call", object, method).Output()
 	}
 	return exec.CommandContext(ctx, cmdName, "call", object, method, payload).Output()
+}
+
+func (p *FwxLocalProbe) callUbus(object, method, payload string) ([]byte, error) {
+	return callLocalUbus(object, method, payload)
 }
 
 func (p *FwxLocalProbe) call(api string) (map[string]any, error) {
@@ -52,18 +57,19 @@ func (p *FwxLocalProbe) call(api string) (map[string]any, error) {
 	return inner.Data, nil
 }
 
-func (p *FwxLocalProbe) wanInterfaceUp() bool {
-	out, err := p.callUbus("network.interface.wan", "status", "")
+func wanInterfaceStatus() (up bool, uptimeS float64) {
+	out, err := callLocalUbus("network.interface.wan", "status", "")
 	if err != nil {
-		return false
+		return false, 0
 	}
 	var st struct {
-		Up bool `json:"up"`
+		Up     bool    `json:"up"`
+		Uptime float64 `json:"uptime"`
 	}
 	if err := json.Unmarshal(out, &st); err != nil {
-		return false
+		return false, 0
 	}
-	return st.Up
+	return st.Up, st.Uptime
 }
 
 // Enrich 为本机样本补充 FanchmWrt 信息（尽力而为，失败静默）
@@ -78,9 +84,18 @@ func (p *FwxLocalProbe) Enrich(s *metrics.DeviceSample) {
 		if c := asFloat(sys["connections"]); c > 0 {
 			s.Connections = int(c)
 		}
+		if clients := asFloat(sys["online_user_count"]); clients > 0 {
+			s.Clients = int(clients)
+		} else if clients := asFloat(sys["client_num"]); clients > 0 {
+			s.Clients = int(clients)
+		}
 		if v, ok := sys["openwrt_version"].(string); ok && v != "" {
 			s.Version = v
 		}
+	}
+	wanUp, wanUptime := wanInterfaceStatus()
+	if wanUp && wanUptime > 0 {
+		s.WanUptimeS = wanUptime
 	}
 	if net != nil {
 		if internet, ok := net["internet"].(float64); ok {
@@ -99,7 +114,7 @@ func (p *FwxLocalProbe) Enrich(s *metrics.DeviceSample) {
 						}
 					}
 				}
-				if (strings.TrimSpace(wanIP) != "" && portUp) || p.wanInterfaceUp() {
+				if (strings.TrimSpace(wanIP) != "" && portUp) || wanUp {
 					up = true
 				}
 			}
@@ -115,4 +130,91 @@ func (p *FwxLocalProbe) Enrich(s *metrics.DeviceSample) {
 			}
 		}
 	}
+}
+
+// EnrichRouterExtra 为通用 OpenWrt 路由器补充在线终端数与 WAN 口真实在线时长（不依赖 FanchmWrt）
+func EnrichRouterExtra(s *metrics.DeviceSample) {
+	if s == nil {
+		return
+	}
+	if s.WanUptimeS <= 0 || s.Internet == nil {
+		if up, uptime := wanInterfaceStatus(); up {
+			if s.WanUptimeS <= 0 && uptime > 0 {
+				s.WanUptimeS = uptime
+			}
+			if s.Internet == nil {
+				s.Internet = &up
+			}
+		}
+	}
+	if s.Clients <= 0 {
+		s.Clients = countLanClients()
+	}
+}
+
+func countLanClients() int {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "ip", "-4", "neigh", "show", "dev", "br-lan").Output(); err == nil {
+		if n := parseIPNeighCount(string(out)); n > 0 {
+			return n
+		}
+	}
+	if b, err := os.ReadFile("/proc/net/arp"); err == nil {
+		if n := parseProcArpCount(string(b)); n > 0 {
+			return n
+		}
+	}
+	if b, err := os.ReadFile("/tmp/dhcp.leases"); err == nil {
+		n := 0
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.TrimSpace(line) != "" {
+				n++
+			}
+		}
+		if n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func parseIPNeighCount(raw string) int {
+	seen := map[string]struct{}{}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		ip := fields[0]
+		state := strings.ToUpper(fields[len(fields)-1])
+		switch state {
+		case "REACHABLE", "DELAY", "PROBE", "STALE":
+			seen[ip] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
+func parseProcArpCount(raw string) int {
+	seen := map[string]struct{}{}
+	lines := strings.Split(raw, "\n")
+	for i, line := range lines {
+		if i == 0 || strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		ip, flags, mac, dev := fields[0], fields[2], fields[3], fields[5]
+		if dev == "lo" || flags == "0x0" || mac == "00:00:00:00:00:00" {
+			continue
+		}
+		if _, err := strconv.ParseInt(strings.TrimPrefix(flags, "0x"), 16, 64); err != nil {
+			continue
+		}
+		seen[ip] = struct{}{}
+	}
+	return len(seen)
 }

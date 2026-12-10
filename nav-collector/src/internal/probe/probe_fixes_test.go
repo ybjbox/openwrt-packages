@@ -1,9 +1,12 @@
 package probe
 
 import (
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +211,151 @@ func TestSSHProbeParseSampleOutputMemAndDisks(t *testing.T) {
 	}
 	if len(s2.Disks) != 1 || s2.Disks[0].Mount != "/" || s2.Disks[0].UsedPct < 24.9 || s2.Disks[0].UsedPct > 25.1 {
 		t.Fatalf("expected / fallback 25%%, got %+v", s2.Disks)
+	}
+}
+
+func TestParsePingAndLanClients(t *testing.T) {
+	busybox := `PING 223.5.5.5 (223.5.5.5): 56 data bytes
+
+--- 223.5.5.5 ping statistics ---
+4 packets transmitted, 4 packets received, 0% packet loss
+round-trip min/avg/max = 14.200/15.145/16.300 ms`
+	avg, loss, ok := parsePingOutput(busybox)
+	if !ok || loss != 0 || avg < 15.1 || avg > 15.2 {
+		t.Fatalf("busybox parse failed: avg=%v loss=%v ok=%v", avg, loss, ok)
+	}
+
+	iputils := `4 packets transmitted, 3 received, 25% packet loss, time 3004ms
+rtt min/avg/max/mdev = 10.100/12.345/14.500/1.200 ms`
+	avg, loss, ok = parsePingOutput(iputils)
+	if !ok || loss != 25 || avg < 12.3 || avg > 12.4 {
+		t.Fatalf("iputils parse failed: avg=%v loss=%v ok=%v", avg, loss, ok)
+	}
+
+	fullLoss := `4 packets transmitted, 0 packets received, 100% packet loss`
+	avg, loss, ok = parsePingOutput(fullLoss)
+	if !ok || loss != 100 || avg != 0 {
+		t.Fatalf("100%% loss parse failed: avg=%v loss=%v ok=%v", avg, loss, ok)
+	}
+
+	neigh := `10.0.0.2 lladdr 84:a9:3e:66:bb:8e REACHABLE
+10.0.0.7 lladdr e2:5d:dd:13:3b:79 DELAY
+10.0.0.18 lladdr e4:fe:43:08:c1:a6 STALE
+10.0.0.99 FAILED
+10.0.0.2 lladdr 84:a9:3e:66:bb:8e REACHABLE`
+	if n := parseIPNeighCount(neigh); n != 3 {
+		t.Fatalf("expected 3 unique neigh clients, got %d", n)
+	}
+
+	arp := `IP address       HW type     Flags       HW address            Mask     Device
+10.0.0.2         0x1         0x2         84:a9:3e:66:bb:8e     *        br-lan
+10.0.0.9         0x1         0x0         00:00:00:00:00:00     *        br-lan
+10.0.0.12        0x1         0x2         aa:bb:cc:dd:ee:ff     *        br-lan`
+	if n := parseProcArpCount(arp); n != 2 {
+		t.Fatalf("expected 2 ARP clients, got %d", n)
+	}
+}
+
+func TestClashProbeModeRulesAndSmartExtraDelay(t *testing.T) {
+	mode := "Rule"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"version":"mihomo-1.19.1"}`))
+		case "/connections":
+			_, _ = w.Write([]byte(`{"downloadTotal":1000,"uploadTotal":500,"connections":[{"id":"1"}]}`))
+		case "/memory":
+			_, _ = w.Write([]byte(`{"inuse":12345678}`))
+		case "/configs":
+			_, _ = fmt.Fprintf(w, `{"mode":%q}`, mode)
+		case "/rules":
+			_, _ = w.Write([]byte(`{"rules":[{},{},{}]}`))
+		case "/proxies":
+			_, _ = w.Write([]byte(`{"proxies":{
+				"GLOBAL":{"name":"GLOBAL","type":"Selector","all":["DIRECT","国外流量"],"now":"国外流量"},
+				"国外流量":{"name":"国外流量","type":"Selector","all":["日本智能","手动选择"],"now":"日本智能"},
+				"日本智能":{"name":"日本智能","type":"Smart","all":["日本节点01"],"extra":{"https://www.gstatic.com/generate_204":{"history":[{"time":"2026-12-11T00:44:29Z","delay":188}]}}}
+			}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	p := NewClash(config.DeviceConfig{ID: "openclash", Name: "OpenClash", Kind: "service", Type: "openclash", Host: u.Host})
+	s, err := p.Collect()
+	if err != nil {
+		t.Fatalf("Clash Collect failed: %v", err)
+	}
+	if s.ProxyMode != "rule" || s.ProxyRules != 3 || s.ProxyNode != "日本智能" || s.ProxyDelayMs != 188 {
+		t.Fatalf("unexpected Clash mode/rules/node/delay: %+v", s)
+	}
+
+	mode = "Direct"
+	s2, err := p.Collect()
+	if err != nil {
+		t.Fatalf("Clash Collect direct failed: %v", err)
+	}
+	if s2.ProxyMode != "direct" || s2.ProxyNode != "DIRECT" {
+		t.Fatalf("unexpected direct mode result: %+v", s2)
+	}
+}
+
+func TestRunChecksTCPHTTPAndTLS(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	tcpPort, _ := strconv.Atoi(strings.Split(ln.Addr().String(), ":")[1])
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(http.StatusNoContent)
+		case "/bad":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer httpSrv.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+
+	res := RunChecks([]CheckTarget{
+		{Name: "tcp-ok", Type: "tcp", Host: "127.0.0.1", Port: tcpPort},
+		{Name: "http-204", Type: "http", URL: httpSrv.URL + "/ok", ExpectStatus: 204},
+		{Name: "http-502", Type: "http", URL: httpSrv.URL + "/bad"},
+		{Name: "https-tls", Type: "http", URL: tlsSrv.URL + "/"},
+	}, 2*time.Second)
+
+	if len(res) != 4 {
+		t.Fatalf("expected 4 results, got %d", len(res))
+	}
+	if res[0].Status != "online" || res[0].CheckType != "tcp" {
+		t.Fatalf("tcp-ok unexpected: %+v", res[0])
+	}
+	if res[1].Status != "online" || res[1].CheckType != "http" || res[1].StatusCode != 204 {
+		t.Fatalf("http-204 unexpected: %+v", res[1])
+	}
+	if res[2].Status != "offline" || res[2].StatusCode != 502 {
+		t.Fatalf("http-502 unexpected: %+v", res[2])
+	}
+	if res[3].Status != "online" || res[3].StatusCode != 200 || res[3].CertDays == nil || *res[3].CertDays < 0 {
+		t.Fatalf("https-tls unexpected: %+v", res[3])
 	}
 }

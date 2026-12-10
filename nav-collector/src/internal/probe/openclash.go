@@ -26,6 +26,9 @@ type ClashProbe struct {
 	prevDown, prevUp uint64
 	prevAt           time.Time
 	spark            []float64
+
+	rulesCount int
+	rulesAt    time.Time
 }
 
 func NewClash(cfg config.DeviceConfig) *ClashProbe {
@@ -85,6 +88,155 @@ type clashMemoryResp struct {
 	Inuse float64 `json:"inuse"`
 }
 
+type clashConfigsResp struct {
+	Mode string `json:"mode"`
+}
+
+type clashRulesResp struct {
+	Rules []json.RawMessage `json:"rules"`
+}
+
+type clashDelayPoint struct {
+	Time  string `json:"time"`
+	Delay int    `json:"delay"`
+}
+
+type clashProxyExtra struct {
+	History []clashDelayPoint `json:"history"`
+}
+
+type clashProxyEntry struct {
+	Name    string                     `json:"name"`
+	Type    string                     `json:"type"`
+	Now     string                     `json:"now"`
+	All     []string                   `json:"all"`
+	History []clashDelayPoint          `json:"history"`
+	Extra   map[string]clashProxyExtra `json:"extra"`
+}
+
+type clashProxiesResp struct {
+	Proxies map[string]clashProxyEntry `json:"proxies"`
+}
+
+func latestPositiveDelay(pts []clashDelayPoint) (delay int, ts string) {
+	for i := len(pts) - 1; i >= 0; i-- {
+		if pts[i].Delay > 0 {
+			return pts[i].Delay, pts[i].Time
+		}
+	}
+	return 0, ""
+}
+
+func extractProxyDelay(entry clashProxyEntry) int {
+	if d, _ := latestPositiveDelay(entry.History); d > 0 {
+		return d
+	}
+	bestDelay := 0
+	bestTime := ""
+	for _, ex := range entry.Extra {
+		if d, ts := latestPositiveDelay(ex.History); d > 0 {
+			if bestDelay == 0 || ts > bestTime {
+				bestDelay = d
+				bestTime = ts
+			}
+		}
+	}
+	return bestDelay
+}
+
+func isBuiltinProxyName(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "", "DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASSRULE":
+		return true
+	}
+	return false
+}
+
+func pickPrimaryProxyGroup(proxies map[string]clashProxyEntry) string {
+	preferred := []string{"国外流量", "节点选择", "Proxy", "PROXY", "ProxyGroup", "Select", "代理", "手动选择"}
+	for _, cand := range preferred {
+		if e, ok := proxies[cand]; ok && (len(e.All) > 0 || e.Now != "") {
+			return cand
+		}
+	}
+	if global, ok := proxies["GLOBAL"]; ok {
+		for _, member := range global.All {
+			if isBuiltinProxyName(member) {
+				continue
+			}
+			lower := strings.ToLower(member)
+			if strings.Contains(member, "节点选择") || strings.Contains(member, "国外流量") || strings.Contains(lower, "proxy") {
+				if _, exists := proxies[member]; exists {
+					return member
+				}
+			}
+		}
+		for _, member := range global.All {
+			if isBuiltinProxyName(member) {
+				continue
+			}
+			if e, exists := proxies[member]; exists && strings.EqualFold(e.Type, "Selector") {
+				return member
+			}
+		}
+	}
+	return ""
+}
+
+func resolveActiveProxy(mode string, proxies map[string]clashProxyEntry) (node string, delayMs int) {
+	normMode := strings.ToLower(strings.TrimSpace(mode))
+	if normMode == "direct" {
+		return "DIRECT", 0
+	}
+	start := ""
+	if normMode == "global" {
+		start = "GLOBAL"
+	} else {
+		start = pickPrimaryProxyGroup(proxies)
+		if start == "" {
+			start = "GLOBAL"
+		}
+	}
+	cur, ok := proxies[start]
+	if !ok {
+		return "", 0
+	}
+
+	visited := map[string]bool{start: true}
+	lastDelay := extractProxyDelay(cur)
+	curName := start
+	for hop := 0; hop < 8; hop++ {
+		if d := extractProxyDelay(cur); d > 0 {
+			lastDelay = d
+		}
+		nextName := strings.TrimSpace(cur.Now)
+		if nextName == "" || visited[nextName] {
+			break
+		}
+		visited[nextName] = true
+		curName = nextName
+		nextEntry, exists := proxies[nextName]
+		if !exists {
+			break
+		}
+		cur = nextEntry
+	}
+	if d := extractProxyDelay(cur); d > 0 {
+		lastDelay = d
+	}
+	if lastDelay == 0 && len(cur.All) > 0 {
+		for _, m := range cur.All {
+			if sub, exists := proxies[m]; exists {
+				if d := extractProxyDelay(sub); d > 0 {
+					lastDelay = d
+					break
+				}
+			}
+		}
+	}
+	return curName, lastDelay
+}
+
 func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 	s := &metrics.DeviceSample{
 		ID:     p.cfg.ID,
@@ -138,6 +290,40 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 	var mem clashMemoryResp
 	if err := p.get("/memory", &mem); err == nil && mem.Inuse > 0 {
 		s.Load1 = mem.Inuse // 借位承载 Clash 内存字节数（不直接展示）
+	}
+
+	var cfgs clashConfigsResp
+	if err := p.get("/configs", &cfgs); err == nil && cfgs.Mode != "" {
+		s.ProxyMode = strings.ToLower(strings.TrimSpace(cfgs.Mode))
+	}
+
+	p.mu.Lock()
+	needRules := p.rulesAt.IsZero() || now.Sub(p.rulesAt) >= 60*time.Second
+	cachedRules := p.rulesCount
+	p.mu.Unlock()
+	if needRules {
+		var rules clashRulesResp
+		if err := p.get("/rules", &rules); err == nil {
+			cachedRules = len(rules.Rules)
+			p.mu.Lock()
+			p.rulesCount = cachedRules
+			p.rulesAt = now
+			p.mu.Unlock()
+		}
+	}
+	if cachedRules > 0 {
+		s.ProxyRules = cachedRules
+	}
+
+	var proxies clashProxiesResp
+	if err := p.get("/proxies", &proxies); err == nil && len(proxies.Proxies) > 0 {
+		node, delay := resolveActiveProxy(s.ProxyMode, proxies.Proxies)
+		if node != "" {
+			s.ProxyNode = node
+		}
+		if delay > 0 {
+			s.ProxyDelayMs = delay
+		}
 	}
 
 	return s, nil

@@ -35,9 +35,12 @@ import (
 type remoteConfig struct {
 	ConfigVersion float64          `json:"config_version"`
 	Checks        []struct {
-		Name string `json:"name"`
-		Host string `json:"host"`
-		Port int    `json:"port"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		Host         string `json:"host"`
+		Port         int    `json:"port"`
+		URL          string `json:"url"`
+		ExpectStatus int    `json:"expect_status"`
 	} `json:"checks"`
 	Thresholds *struct {
 		CPU  float64 `json:"cpu"`
@@ -193,6 +196,10 @@ func main() {
 			UseUbus:  cfg.Self.Fwx || cfg.Self.Kind == "router",
 		})
 	}
+	var wanQuality *probe.WanQualityProbe
+	if local != nil && (cfg.Self.Kind == "router" || cfg.Self.Fwx) {
+		wanQuality = probe.NewWanQuality()
+	}
 
 	// 设备离线判定（连续失败）与日志采集节流/去重（2 分钟采一次，内容变化或每 10 分钟保活才随快照上传）
 	offlineCount := map[string]int{}
@@ -222,6 +229,22 @@ func main() {
 			selfSample := local.Collect()
 			if fwx != nil {
 				fwx.Enrich(selfSample)
+			}
+			if cfg.Self.Kind == "router" || cfg.Self.Fwx {
+				probe.EnrichRouterExtra(selfSample)
+			}
+			if wanQuality != nil {
+				var avgMs float64
+				var lossPtr *float64
+				if syncWan {
+					avgMs, lossPtr = wanQuality.CollectSync()
+				} else {
+					avgMs, lossPtr = wanQuality.Collect()
+				}
+				if lossPtr != nil {
+					selfSample.NetLatencyMs = avgMs
+					selfSample.NetLossPct = lossPtr
+				}
 			}
 			snap.Devices = append(snap.Devices, *selfSample)
 			if collectLogs {
@@ -294,7 +317,14 @@ func main() {
 		remoteMu.Lock()
 		checks := make([]probe.CheckTarget, 0, len(remote.Checks))
 		for _, c := range remote.Checks {
-			checks = append(checks, probe.CheckTarget{Name: c.Name, Host: c.Host, Port: c.Port})
+			checks = append(checks, probe.CheckTarget{
+				Name:         c.Name,
+				Type:         c.Type,
+				Host:         c.Host,
+				Port:         c.Port,
+				URL:          c.URL,
+				ExpectStatus: c.ExpectStatus,
+			})
 		}
 		remoteMu.Unlock()
 		timeout := 5 * time.Second
@@ -337,6 +367,9 @@ func main() {
 	if wanProbe != nil {
 		// 后台预热直连出口 IP 缓存，不阻塞主循环首轮采集
 		wanProbe.Collect()
+	}
+	if wanQuality != nil {
+		wanQuality.Collect()
 	}
 	refreshRemote()
 	go func() {

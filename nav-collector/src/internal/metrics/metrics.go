@@ -25,19 +25,30 @@ type DeviceSample struct {
 	Load1   float64    `json:"load1,omitempty"`
 	Temp    float64    `json:"temp,omitempty"`
 	UptimeS float64    `json:"uptime_s,omitempty"`
-	Version string     `json:"version,omitempty"`   // 固件/核心版本
-	Connections int    `json:"connections,omitempty"` // conntrack / Clash 连接数
-	Internet *bool     `json:"internet,omitempty"`  // 路由器 WAN 连通性（nil = 未知）
-	Disks   []DiskInfo `json:"disks,omitempty"`
-	Traffic *TrafficInfo `json:"traffic,omitempty"`
-	Spark   []float64  `json:"spark,omitempty"`
+	Version      string       `json:"version,omitempty"`        // 固件/核心版本
+	Connections  int          `json:"connections,omitempty"`    // conntrack / Clash 连接数
+	Internet     *bool        `json:"internet,omitempty"`       // 路由器 WAN 连通性（nil = 未知）
+	Clients      int          `json:"clients,omitempty"`        // 路由器在线终端数
+	WanUptimeS   float64      `json:"wan_uptime_s,omitempty"`   // WAN 口真实在线时长（秒）
+	NetLatencyMs float64      `json:"net_latency_ms,omitempty"` // 宽带质量延迟（ms）
+	NetLossPct   *float64     `json:"net_loss_pct,omitempty"`   // 宽带质量丢包率（0-100%）
+	ProxyNode    string       `json:"proxy_node,omitempty"`     // OpenClash 当前选中节点/智能组
+	ProxyDelayMs int          `json:"proxy_delay_ms,omitempty"` // OpenClash 节点延迟（ms）
+	ProxyMode    string       `json:"proxy_mode,omitempty"`     // OpenClash 运行模式（rule/global/direct）
+	ProxyRules   int          `json:"proxy_rules,omitempty"`    // OpenClash 规则条数
+	Disks        []DiskInfo   `json:"disks,omitempty"`
+	Traffic      *TrafficInfo `json:"traffic,omitempty"`
+	Spark        []float64    `json:"spark,omitempty"`
 }
 
 type ServiceStatus struct {
-	Name      string `json:"name"`
-	Status    string `json:"status"` // online | offline | slow
-	LatencyMs int64  `json:"latency_ms,omitempty"`
-	Fails     int    `json:"fails,omitempty"`
+	Name       string `json:"name"`
+	Status     string `json:"status"` // online | offline | slow
+	LatencyMs  int64  `json:"latency_ms,omitempty"`
+	Fails      int    `json:"fails,omitempty"`
+	CheckType  string `json:"check_type,omitempty"`  // tcp | http
+	StatusCode int    `json:"status_code,omitempty"` // HTTP/HTTPS 状态码
+	CertDays   *int   `json:"cert_days,omitempty"`   // HTTPS 证书剩余天数
 }
 
 type Alert struct {

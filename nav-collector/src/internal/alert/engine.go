@@ -114,11 +114,26 @@ func (e *Engine) Evaluate(devices []metrics.DeviceSample, services []metrics.Ser
 		id := "svc-" + svc.Name
 		if svc.Status == "offline" {
 			e.svcFails[svc.Name]++
-			raise(id, svc.Name, "service_down", "warn",
-				fmt.Sprintf("服务 %s 探活失败", svc.Name), e.svcFails[svc.Name] >= 2)
+			msg := fmt.Sprintf("服务 %s 探活失败", svc.Name)
+			if svc.StatusCode > 0 {
+				msg = fmt.Sprintf("服务 %s 探活失败 (HTTP %d)", svc.Name, svc.StatusCode)
+			}
+			raise(id, svc.Name, "service_down", "warn", msg, e.svcFails[svc.Name] >= 2)
 		} else {
 			delete(e.svcFails, svc.Name)
 			delete(e.counters, id)
+		}
+		if svc.CertDays != nil && *svc.CertDays <= 14 {
+			certID := "svc-cert-" + svc.Name
+			sev := "warn"
+			msg := fmt.Sprintf("服务 %s HTTPS 证书仅剩 %d 天", svc.Name, *svc.CertDays)
+			if *svc.CertDays <= 3 {
+				sev = "critical"
+			}
+			if *svc.CertDays <= 0 {
+				msg = fmt.Sprintf("服务 %s HTTPS 证书已过期", svc.Name)
+			}
+			raise(certID, svc.Name, "cert_expiring", sev, msg, true)
 		}
 	}
 

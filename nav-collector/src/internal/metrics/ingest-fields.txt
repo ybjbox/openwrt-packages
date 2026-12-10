@@ -1,4 +1,7 @@
 alerts
+cert_days
+check_type
+clients
 connections
 cpu
 device
@@ -19,8 +22,14 @@ message
 mount
 name
 nas
+net_latency_ms
+net_loss_pct
 openclash
 openwrt
+proxy_delay_ms
+proxy_mode
+proxy_node
+proxy_rules
 resolved_alert_ids
 rule
 rx_bps
@@ -30,6 +39,7 @@ severity
 source
 spark
 status
+status_code
 temp
 total_gb
 traffic
@@ -40,3 +50,4 @@ uptime_s
 used_pct
 version
 wan_ips
+wan_uptime_s
