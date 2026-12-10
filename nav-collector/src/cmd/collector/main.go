@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"os/signal"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,20 +62,26 @@ func main() {
 	notifier := notify.New(&cfg.Alerts)
 	pusher := push.New(cfg.Push)
 
-	// 远程动态配置缓存
+	// 远程动态配置缓存（复用 http.Client，并发防重入）
+	remoteClient := &http.Client{Timeout: 10 * time.Second}
 	var remoteMu sync.Mutex
 	var remote remoteConfig
+	var remoteRefreshing atomic.Bool
 
 	refreshRemote := func() {
 		if cfg.Push.URL == "" || pusher.AuthMode() == "none" {
 			return
 		}
+		if !remoteRefreshing.CompareAndSwap(false, true) {
+			return
+		}
+		defer remoteRefreshing.Store(false)
+
 		base, err := url.Parse(cfg.Push.URL)
 		if err != nil {
 			return
 		}
 		base.Path = "/api/collector-config"
-		client := &http.Client{Timeout: 10 * time.Second}
 		for attempt := 0; attempt < 2; attempt++ {
 			auth, err := pusher.AuthHeader()
 			if err != nil {
@@ -86,13 +94,14 @@ func main() {
 				return
 			}
 			req.Header.Set("authorization", auth)
-			resp, err := client.Do(req)
+			resp, err := remoteClient.Do(req)
 			if err != nil {
 				ui.SetRemote(ui.RemoteInfo{LastFetchOK: false, LastError: err.Error(), LastFetchAt: time.Now()})
 				log.Printf("remote-config: 拉取失败: %v", err)
 				return
 			}
 			if resp.StatusCode == 401 && attempt == 0 && pusher.AuthMode() == "account" {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
 				pusher.InvalidateToken()
 				continue
@@ -102,9 +111,10 @@ func main() {
 				if err := json.NewDecoder(resp.Body).Decode(&rc); err == nil {
 					remoteMu.Lock()
 					remote = rc
+					remoteMu.Unlock()
 					if rc.Thresholds != nil {
-						// 只覆盖有效值（云端旧配置可能缺少新增阈值字段，不能覆盖成 0）
-						nt := cfg.Thresholds
+						// 并发安全更新告警引擎阈值（仅覆盖有效正值）
+						nt := engine.Thresholds()
 						if rc.Thresholds.CPU > 0 {
 							nt.CPU = rc.Thresholds.CPU
 						}
@@ -120,15 +130,15 @@ func main() {
 						if rc.Thresholds.Conn > 0 {
 							nt.Conn = rc.Thresholds.Conn
 						}
-						cfg.Thresholds = nt
+						engine.SetThresholds(nt)
 					}
-					remoteMu.Unlock()
 					ui.SetRemote(ui.RemoteInfo{ConfigVersion: rc.ConfigVersion, Checks: len(rc.Checks), LastFetchOK: true, LastFetchAt: time.Now()})
 					log.Printf("remote-config: 已更新 (v%v, %d 个探活目标)", rc.ConfigVersion, len(rc.Checks))
 				}
 			} else if resp.StatusCode >= 300 {
 				ui.SetRemote(ui.RemoteInfo{LastFetchOK: false, LastError: fmt.Sprintf("HTTP %d", resp.StatusCode), LastFetchAt: time.Now()})
 			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			return
 		}
@@ -184,14 +194,19 @@ func main() {
 		})
 	}
 
-	// 设备离线判定（连续失败）
+	// 设备离线判定（连续失败）与日志采集节流/去重（2 分钟采一次，内容变化或每 10 分钟保活才随快照上传）
 	offlineCount := map[string]int{}
+	logGate := probe.NewLogGate(2*time.Minute, 10*time.Minute)
 
 	collect := func(syncWan bool) *metrics.Snapshot {
 		now := time.Now().UnixMilli()
 		source := cfg.Push.Source
 		if source == "" {
 			source = cfg.Self.ID
+		}
+		collectLogs := logGate.ShouldCollect(syncWan)
+		if collectLogs {
+			logGate.MarkCollected()
 		}
 		snap := &metrics.Snapshot{TS: now, Source: source, Devices: []metrics.DeviceSample{}, Services: []metrics.ServiceStatus{}}
 		if wanProbe != nil {
@@ -209,7 +224,9 @@ func main() {
 				fwx.Enrich(selfSample)
 			}
 			snap.Devices = append(snap.Devices, *selfSample)
-			snap.Logs = probe.CollectRouterLogs()
+			if collectLogs {
+				snap.Logs = probe.CollectRouterLogs()
+			}
 		}
 
 		// 设备（并行）
@@ -228,7 +245,7 @@ func main() {
 				switch {
 				case dp.ssh != nil:
 					s, err = dp.ssh.Collect()
-					if err == nil && dp.cfg.Logs {
+					if err == nil && collectLogs && dp.cfg.Logs {
 						nasLogs = dp.ssh.CollectLogs()
 					}
 				case dp.ping != nil:
@@ -301,6 +318,9 @@ func main() {
 		for _, a := range resolved {
 			notifier.Send(a, true)
 		}
+		if collectLogs {
+			snap.Logs = logGate.FilterChanged(snap.Logs, syncWan)
+		}
 		return snap
 	}
 
@@ -331,17 +351,7 @@ func main() {
 	if cfg.UI.Listen != "" {
 		go func() {
 			err := ui.Serve(cfg, pusher.AuthMode(),
-				func() push.StatusSnapshot { return pusher.Status.Snapshot(version.Version) },
-				func() ui.RemoteInfo {
-					remoteMu.Lock()
-					defer remoteMu.Unlock()
-					return ui.RemoteInfo{
-						ConfigVersion: remote.ConfigVersion,
-						Checks:        len(remote.Checks),
-						LastFetchOK:   true,
-						LastFetchAt:   time.Now(),
-					}
-				})
+				func() push.StatusSnapshot { return pusher.Status.Snapshot(version.Version) })
 			if err != nil {
 				log.Printf("配置页启动失败: %v", err)
 			}
@@ -355,7 +365,14 @@ func main() {
 	defer t.Stop()
 	for {
 		snap := collect(false)
-		pusher.Send(snap)
+		if ver := pusher.Send(snap); ver > 0 {
+			remoteMu.Lock()
+			curVer := remote.ConfigVersion
+			remoteMu.Unlock()
+			if ver != curVer {
+				go refreshRemote()
+			}
+		}
 		select {
 		case <-ctx.Done():
 			log.Println("采集器退出")

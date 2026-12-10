@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -36,18 +37,16 @@ type Server struct {
 	cfg      *config.Config
 	authMode string
 	status   func() push.StatusSnapshot
-	remote   func() RemoteInfo
 	mu       sync.Mutex
 	sessions map[string]time.Time
 	started  time.Time
 }
 
-func Serve(cfg *config.Config, authMode string, statusFn func() push.StatusSnapshot, remoteFn func() RemoteInfo) error {
+func Serve(cfg *config.Config, authMode string, statusFn func() push.StatusSnapshot) error {
 	s := &Server{
 		cfg:      cfg,
 		authMode: authMode,
 		status:   statusFn,
-		remote:   remoteFn,
 		sessions: map[string]time.Time{},
 		started:  time.Now(),
 	}
@@ -337,10 +336,6 @@ func fileExists(p string) bool {
 	if p == "" {
 		return false
 	}
-	// 仅判断存在性，不暴露路径内容
-	out, err := exec.Command("sh", "-c", "[ -f '"+p+"' ] && echo y || echo n").Output()
-	if err != nil {
-		return false
-	}
-	return strings.TrimSpace(string(out)) == "y"
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }

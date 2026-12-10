@@ -11,8 +11,9 @@ import (
 )
 
 type Engine struct {
-	cfg  *config.Config
-	mu   sync.Mutex
+	thresholds config.Thresholds
+	sustain    int
+	mu         sync.Mutex
 	// 持续性计数
 	counters map[string]int
 	// 活动告警
@@ -23,11 +24,26 @@ type Engine struct {
 
 func NewEngine(cfg *config.Config) *Engine {
 	return &Engine{
-		cfg:      cfg,
-		counters: map[string]int{},
-		active:   map[string]metrics.Alert{},
-		svcFails: map[string]int{},
+		thresholds: cfg.Thresholds,
+		sustain:    cfg.Alerts.Sustain,
+		counters:   map[string]int{},
+		active:     map[string]metrics.Alert{},
+		svcFails:   map[string]int{},
 	}
+}
+
+// Thresholds 并发安全地读取当前告警阈值配置。
+func (e *Engine) Thresholds() config.Thresholds {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.thresholds
+}
+
+// SetThresholds 并发安全地热更新告警阈值配置。
+func (e *Engine) SetThresholds(t config.Thresholds) {
+	e.mu.Lock()
+	e.thresholds = t
+	e.mu.Unlock()
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }
@@ -38,8 +54,8 @@ func (e *Engine) Evaluate(devices []metrics.DeviceSample, services []metrics.Ser
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := nowMs()
-	t := e.cfg.Thresholds
-	sustain := e.cfg.Alerts.Sustain
+	t := e.thresholds
+	sustain := e.sustain
 
 	seen := map[string]bool{}
 

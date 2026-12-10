@@ -224,11 +224,13 @@ func (p *UbusProbe) Collect() (*metrics.DeviceSample, error) {
 func (p *UbusProbe) applyTraffic(s *metrics.DeviceSample, iface string, rx, tx uint64) {
 	now := time.Now()
 	prev, ok := p.prevNet[iface]
+	prevAt := p.prevAt
 	p.prevNet[iface] = &netStatX{rx: rx, tx: tx}
-	if !ok || p.prevAt.IsZero() || !p.prevAt.Before(now) {
+	p.prevAt = now
+	if !ok || prevAt.IsZero() || !prevAt.Before(now) {
 		return
 	}
-	dt := now.Sub(p.prevAt).Seconds()
+	dt := now.Sub(prevAt).Seconds()
 	if rx < prev.rx || tx < prev.tx || dt < 0.5 {
 		return
 	}
@@ -243,7 +245,7 @@ func (p *UbusProbe) applyTraffic(s *metrics.DeviceSample, iface string, rx, tx u
 	if len(p.spark) > 48 {
 		p.spark = p.spark[len(p.spark)-48:]
 	}
-	s.Spark = p.spark
+	s.Spark = append([]float64(nil), p.spark...)
 }
 
 func asFloat(v any) float64 {

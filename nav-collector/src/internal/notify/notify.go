@@ -3,7 +3,9 @@ package notify
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -14,7 +16,7 @@ import (
 )
 
 type Notifier struct {
-	cfg  *config.AlertsConfig
+	cfg    *config.AlertsConfig
 	client *http.Client
 }
 
@@ -47,26 +49,47 @@ func (n *Notifier) Send(a metrics.Alert, resolved bool) {
 		})
 	}
 	if n.cfg.Channels.Webhook.URL != "" {
-		payload := n.cfg.Channels.Webhook.Template
-		if payload == "" {
-			payload = `{"title":"{{title}}","message":"{{message}}","device":"{{device}}","severity":"{{severity}}"}`
+		tpl := n.cfg.Channels.Webhook.Template
+		if tpl == "" {
+			tpl = `{"title":"{{title}}","message":"{{message}}","device":"{{device}}","severity":"{{severity}}"}`
 		}
-		r := strings.NewReplacer(
-			"{{title}}", title,
-			"{{message}}", body,
-			"{{device}}", a.Device,
-			"{{severity}}", a.Severity,
-		)
-		go n.postRaw(n.cfg.Channels.Webhook.URL, r.Replace(payload))
+		go n.postRaw(n.cfg.Channels.Webhook.URL, renderWebhookBody(tpl, title, body, a.Device, a.Severity))
 	}
 }
 
+func renderWebhookBody(tpl, title, body, device, severity string) string {
+	r := strings.NewReplacer(
+		"{{title}}", escapeJSONStringContent(title),
+		"{{message}}", escapeJSONStringContent(body),
+		"{{device}}", escapeJSONStringContent(device),
+		"{{severity}}", escapeJSONStringContent(severity),
+	)
+	return r.Replace(tpl)
+}
+
+func escapeJSONStringContent(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil || len(b) < 2 {
+		return ""
+	}
+	return string(b[1 : len(b)-1])
+}
+
 func (n *Notifier) postJSON(url string, body map[string]string) {
-	n.postRaw(url, mustJSON(body))
+	raw, err := json.Marshal(body)
+	if err != nil {
+		log.Printf("notify: 编码 JSON 失败: %v", err)
+		return
+	}
+	n.postRawBytes(url, raw)
 }
 
 func (n *Notifier) postRaw(url, body string) {
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader([]byte(body)))
+	n.postRawBytes(url, []byte(body))
+}
+
+func (n *Notifier) postRawBytes(url string, body []byte) {
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		log.Printf("notify: 构造请求失败: %v", err)
 		return
@@ -77,23 +100,9 @@ func (n *Notifier) postRaw(url, body string) {
 		log.Printf("notify: 发送失败 %s: %v", url, err)
 		return
 	}
-	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		log.Printf("notify: %s 返回 %d", url, resp.StatusCode)
 	}
-}
-
-func mustJSON(v map[string]string) string {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	first := true
-	for k, val := range v {
-		if !first {
-			b.WriteByte(',')
-		}
-		first = false
-		fmt.Fprintf(&b, `%q:%q`, k, val)
-	}
-	b.WriteByte('}')
-	return b.String()
 }

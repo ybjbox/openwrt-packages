@@ -175,12 +175,13 @@ return view.extend({
 		o.depends('enabled', '1');
 
 		o = s.option(form.Value, 'interval', _('采样间隔（秒）'),
-			_('默认 60 秒；内存紧张设备可调至 120 秒'));
+			_('默认 15 秒（配合云端实时推送）；内存紧张设备可调至 60～120 秒'));
 		o.datatype = 'range(10,3600)';
-		o.default = '60';
+		o.default = '15';
 		o.retain = true;
+		o.value('15', _('15 秒（推荐）'));
 		o.value('30', _('30 秒'));
-		o.value('60', _('60 秒（推荐）'));
+		o.value('60', _('60 秒'));
 		o.value('120', _('120 秒'));
 		o.value('300', _('300 秒'));
 		o.depends('enabled', '1');

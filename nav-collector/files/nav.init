@@ -15,6 +15,10 @@ uciget() {
 	echo "$_v"
 }
 
+yaml_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
+
 gen_yaml() {
 	local enabled
 	config_get enabled main enabled '1'
@@ -25,7 +29,7 @@ gen_yaml() {
 	push_username=$(uciget main push_username '')
 	push_password=$(uciget main push_password '')
 	source=$(uciget main source 'router')
-	interval=$(uciget main interval '60')
+	interval=$(uciget main interval '15')
 	checks=$(uciget main checks '1')
 	report_wan_ips=$(uciget main report_wan_ips '1')
 
@@ -69,54 +73,57 @@ gen_yaml() {
 	ui_password=$(uciget ui password '')
 
 	mkdir -p "$RUN_DIR"
-	cat > "$CONF" <<EOF_YAML
+	(
+		umask 077
+		cat > "$CONF" <<EOF_YAML
 push:
-  url: $push_url
-  username: "$push_username"
-  password: "$push_password"
-  source: $source
+  url: $(yaml_quote "$push_url")
+  username: $(yaml_quote "$push_username")
+  password: $(yaml_quote "$push_password")
+  source: $(yaml_quote "$source")
   report_wan_ips: $( [ "$report_wan_ips" = "1" ] && echo true || echo false )
   interval: ${interval}s
 self:
-  id: $self_id
-  name: "$self_name"
-  kind: $self_kind
-  host_proc: $host_proc
-  host_sys: $host_sys
-  traffic_iface: $iface
+  id: $(yaml_quote "$self_id")
+  name: $(yaml_quote "$self_name")
+  kind: $(yaml_quote "$self_kind")
+  host_proc: $(yaml_quote "$host_proc")
+  host_sys: $(yaml_quote "$host_sys")
+  traffic_iface: $(yaml_quote "$iface")
   fwx: $( [ "$fwx" = "1" ] && echo true || echo false )
 devices:
 EOF_YAML
 
-	if [ "$oc_enabled" = "1" ]; then
-		cat >> "$CONF" <<EOF_YAML
+		if [ "$oc_enabled" = "1" ]; then
+			cat >> "$CONF" <<EOF_YAML
   - id: openclash
     name: OpenClash
     kind: service
     type: openclash
-    host: $oc_host
+    host: $(yaml_quote "$oc_host")
     api_port: $oc_port
-    api_secret: "$oc_secret"
+    api_secret: $(yaml_quote "$oc_secret")
     timeout: 8s
 EOF_YAML
-	fi
+		fi
 
-	# NAS 回采：SSH 读宿主 /proc（NAS 侧只需开 SSH + authorized_keys 受限公钥）
-	if [ "$nas_enabled" = "1" ] && [ -f "$nas_key" ]; then
-		cat >> "$CONF" <<EOF_YAML
+		# NAS 回采：SSH 读宿主 /proc（NAS 侧只需开 SSH + authorized_keys 受限公钥）
+		if [ "$nas_enabled" = "1" ] && [ -f "$nas_key" ]; then
+			cat >> "$CONF" <<EOF_YAML
   - id: nas
     name: 飞牛 NAS
     kind: nas
     type: ssh
-    host: $nas_host
-    user: $nas_user
-    key_file: $nas_key
+    host: $(yaml_quote "$nas_host")
+    user: $(yaml_quote "$nas_user")
+    key_file: $(yaml_quote "$nas_key")
+    wan_iface: $(yaml_quote "$nas_iface")
     logs: $( [ "$nas_logs" = "1" ] && echo true || echo false )
     timeout: 10s
 EOF_YAML
-	fi
+		fi
 
-	cat >> "$CONF" <<EOF_YAML
+		cat >> "$CONF" <<EOF_YAML
 alerts:
   fail_threshold: $a_fail
   sustain: $a_sustain
@@ -127,10 +134,12 @@ thresholds:
   temp: $t_temp
   conn: $t_conn
 ui:
-  listen: "$ui_listen"
-  username: "$ui_username"
-  password: "$ui_password"
+  listen: $(yaml_quote "$ui_listen")
+  username: $(yaml_quote "$ui_username")
+  password: $(yaml_quote "$ui_password")
 EOF_YAML
+	)
+	chmod 600 "$CONF" 2>/dev/null || true
 	return 0
 }
 

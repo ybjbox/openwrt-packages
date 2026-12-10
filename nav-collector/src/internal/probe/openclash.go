@@ -62,13 +62,27 @@ func (p *ClashProbe) get(path string, out any) error {
 		return fmt.Errorf("clash API 鉴权失败（检查 api_secret）")
 	}
 	if resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("clash API %s 返回 %d", path, resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, out)
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 16*1024*1024))
+	err = dec.Decode(out)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	return err
+}
+
+type clashVersionResp struct {
+	Version string `json:"version"`
+}
+
+type clashConnectionsResp struct {
+	DownloadTotal float64           `json:"downloadTotal"`
+	UploadTotal   float64           `json:"uploadTotal"`
+	Connections   []json.RawMessage `json:"connections"`
+}
+
+type clashMemoryResp struct {
+	Inuse float64 `json:"inuse"`
 }
 
 func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
@@ -79,23 +93,21 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 		Status: "online",
 	}
 
-	var ver map[string]any
+	var ver clashVersionResp
 	if err := p.get("/version", &ver); err != nil {
 		return nil, err
 	}
-	if v, ok := ver["version"].(string); ok {
-		s.Version = v
+	if ver.Version != "" {
+		s.Version = ver.Version
 	}
 
-	var conns map[string]any
+	var conns clashConnectionsResp
 	if err := p.get("/connections", &conns); err != nil {
 		return nil, err
 	}
-	if list, ok := conns["connections"].([]any); ok {
-		s.Connections = len(list)
-	}
-	down := asFloat(conns["downloadTotal"])
-	up := asFloat(conns["uploadTotal"])
+	s.Connections = len(conns.Connections)
+	down := conns.DownloadTotal
+	up := conns.UploadTotal
 	now := time.Now()
 	p.mu.Lock()
 	{
@@ -117,17 +129,15 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 				if len(p.spark) > 48 {
 					p.spark = p.spark[len(p.spark)-48:]
 				}
-				s.Spark = p.spark
+				s.Spark = append([]float64(nil), p.spark...)
 			}
 		}
 	}
 	p.mu.Unlock()
 
-	var mem map[string]any
-	if err := p.get("/memory", &mem); err == nil {
-		if inuse := asFloat(mem["inuse"]); inuse > 0 {
-			s.Load1 = inuse // 借位承载 Clash 内存字节数（不直接展示）
-		}
+	var mem clashMemoryResp
+	if err := p.get("/memory", &mem); err == nil && mem.Inuse > 0 {
+		s.Load1 = mem.Inuse // 借位承载 Clash 内存字节数（不直接展示）
 	}
 
 	return s, nil

@@ -6,11 +6,13 @@
 package probe
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"nav/collector/internal/metrics"
 )
@@ -24,10 +26,12 @@ func (p *FwxLocalProbe) callUbus(object, method, payload string) ([]byte, error)
 	if cmdName == "" {
 		cmdName = "ubus"
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	if payload == "" {
-		return exec.Command(cmdName, "call", object, method).Output()
+		return exec.CommandContext(ctx, cmdName, "call", object, method).Output()
 	}
-	return exec.Command(cmdName, "call", object, method, payload).Output()
+	return exec.CommandContext(ctx, cmdName, "call", object, method, payload).Output()
 }
 
 func (p *FwxLocalProbe) call(api string) (map[string]any, error) {

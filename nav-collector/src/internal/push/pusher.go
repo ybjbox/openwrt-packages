@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -91,7 +92,9 @@ func (p *Pusher) loginLocked() error {
 		ExpiresIn int64  `json:"expires_in"`
 		Error     string `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&res)
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = json.Unmarshal(raw, &res)
 	if resp.StatusCode >= 300 || res.Token == "" {
 		if res.Error != "" {
 			return fmt.Errorf("登录失败(%d): %s", resp.StatusCode, res.Error)
@@ -107,53 +110,79 @@ func (p *Pusher) loginLocked() error {
 	return nil
 }
 
-// Send 推送一个快照；失败则入缓冲，成功后冲刷缓冲
-func (p *Pusher) Send(snap *metrics.Snapshot) {
+// Send 推送一个快照；若存在断网积压，按从旧到新顺序先冲刷再发当前快照，避免旧数据覆盖云端最新状态。
+// 返回云端响应中的最新 config_version（失败或未返回时为 0）。
+func (p *Pusher) Send(snap *metrics.Snapshot) float64 {
 	body, err := json.Marshal(snap)
 	if err != nil {
 		log.Printf("push: 序列化失败: %v", err)
-		return
+		return 0
 	}
-	if err := p.post(body); err != nil {
-		log.Printf("push: 推送失败: %v", err)
-		p.Status.RecordFail(err.Error())
-		p.buf = append(p.buf, body)
-		if len(p.buf) > maxBuffer {
-			p.buf = p.buf[len(p.buf)-maxBuffer:]
-		}
-		return
-	}
-	p.Status.RecordOK()
-	// 成功：冲刷积压（逐条，200ms 间隔避免突发）
+
+	var latestVer float64
 	if len(p.buf) > 0 {
-		log.Printf("push: 恢复连接，冲刷 %d 条积压快照", len(p.buf))
+		log.Printf("push: 先冲刷 %d 条积压快照", len(p.buf))
+		sent := 0
 		for _, b := range p.buf {
-			if err := p.post(b); err != nil {
-				log.Printf("push: 冲刷失败，保留剩余缓冲: %v", err)
-				return
+			ver, perr := p.post(b)
+			if perr != nil {
+				log.Printf("push: 冲刷积压失败（已发送 %d/%d）: %v", sent, len(p.buf), perr)
+				p.Status.RecordFail(perr.Error())
+				remaining := append([][]byte(nil), p.buf[sent:]...)
+				remaining = append(remaining, body)
+				p.buf = capBacklog(remaining)
+				return 0
 			}
+			if ver > 0 {
+				latestVer = ver
+			}
+			sent++
 			time.Sleep(200 * time.Millisecond)
 		}
 		p.buf = nil
 	}
+
+	ver, err := p.post(body)
+	if err != nil {
+		log.Printf("push: 推送失败: %v", err)
+		p.Status.RecordFail(err.Error())
+		p.buf = capBacklog(append(p.buf, body))
+		return 0
+	}
+	if ver > 0 {
+		latestVer = ver
+	}
+	p.Status.RecordOK()
+	return latestVer
 }
 
-func (p *Pusher) post(body []byte) error {
+func capBacklog(buf [][]byte) [][]byte {
+	if len(buf) <= maxBuffer {
+		return buf
+	}
+	out := make([][]byte, maxBuffer)
+	copy(out, buf[len(buf)-maxBuffer:])
+	return out
+}
+
+func (p *Pusher) post(body []byte) (float64, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		auth, err := p.AuthHeader()
 		if err != nil {
-			return err
+			return 0, err
 		}
 		req, err := http.NewRequest(http.MethodPost, p.cfg.URL, bytes.NewReader(body))
 		if err != nil {
-			return err
+			return 0, err
 		}
 		req.Header.Set("content-type", "application/json")
 		req.Header.Set("authorization", auth)
 		resp, err := p.client.Do(req)
 		if err != nil {
-			return err
+			return 0, err
 		}
+		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode == 401 && attempt == 0 && p.AuthMode() == "account" {
 			// 令牌可能已过期或云端密码已更新：清缓存立即重登再试一次
@@ -164,9 +193,13 @@ func (p *Pusher) post(body []byte) error {
 			log.Println("push: 认证失败（401），请检查云端推送账号密码")
 		}
 		if resp.StatusCode >= 300 {
-			return fmt.Errorf("HTTP %d", resp.StatusCode)
+			return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
-		return nil
+		var res struct {
+			ConfigVersion float64 `json:"config_version"`
+		}
+		_ = json.Unmarshal(respBytes, &res)
+		return res.ConfigVersion, nil
 	}
-	return fmt.Errorf("推送失败")
+	return 0, fmt.Errorf("推送失败")
 }

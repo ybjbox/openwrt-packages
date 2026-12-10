@@ -10,7 +10,7 @@ config main 'main'
 	# 采集器实例标识（云端多源分桶；路由器侧固定 router）
 	option source 'router'
 	# 采样/推送间隔（秒）
-	option interval '60'
+	option interval '15'
 	# 导航卡片 TCP 探活（单采集器方案下由本插件执行）
 	option checks '1'
 	# 家庭宽带直连出口 IPv4/IPv6 上报（供前端自动识别内外网访问，默认开启）

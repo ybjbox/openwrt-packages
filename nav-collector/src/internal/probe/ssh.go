@@ -124,6 +124,7 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 		Status: "online",
 	}
 	section := ""
+	trafficHandled := false
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch line {
@@ -132,6 +133,9 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 			continue
 		}
 		if strings.Contains(line, ":") && section == "" {
+			if trafficHandled {
+				continue
+			}
 			parts := strings.SplitN(line, ":", 2)
 			iface := strings.TrimSpace(parts[0])
 			fields := strings.Fields(parts[1])
@@ -140,12 +144,11 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 			}
 			rx, _ := strconv.ParseUint(fields[0], 10, 64)
 			tx, _ := strconv.ParseUint(fields[8], 10, 64)
-			// WAN 口优先，其次取流量最大的口
+			// WAN 口优先，否则取首个非回环网卡，每轮仅采样一次以维持 prevAt 精确
 			isWan := p.cfg.WANIface != "" && iface == p.cfg.WANIface
-			if isWan {
+			if isWan || (p.cfg.WANIface == "" && iface != "lo") {
 				p.applyTraffic(s, iface, rx, tx)
-			} else if s.Traffic == nil && p.cfg.WANIface == "" {
-				p.applyTraffic(s, iface, rx, tx)
+				trafficHandled = true
 			}
 			continue
 		}
@@ -208,11 +211,13 @@ func (p *SSHProbe) CollectLogs() []string {
 func (p *SSHProbe) applyTraffic(s *metrics.DeviceSample, iface string, rx, tx uint64) {
 	now := time.Now()
 	prev, ok := p.prevNet[iface]
+	prevAt := p.prevAt
 	p.prevNet[iface] = &netStatX{rx: rx, tx: tx}
-	if !ok || p.prevAt.IsZero() || !p.prevAt.Before(now) {
+	p.prevAt = now
+	if !ok || prevAt.IsZero() || !prevAt.Before(now) {
 		return
 	}
-	dt := now.Sub(p.prevAt).Seconds()
+	dt := now.Sub(prevAt).Seconds()
 	if rx < prev.rx || tx < prev.tx || dt < 0.5 {
 		return
 	}
@@ -227,7 +232,7 @@ func (p *SSHProbe) applyTraffic(s *metrics.DeviceSample, iface string, rx, tx ui
 	if len(p.spark) > 48 {
 		p.spark = p.spark[len(p.spark)-48:]
 	}
-	s.Spark = p.spark
+	s.Spark = append([]float64(nil), p.spark...)
 }
 
 func parseCPUStatX(line string) (cpuStatX, error) {
@@ -242,8 +247,8 @@ func parseCPUStatX(line string) (cpuStatX, error) {
 			continue
 		}
 		total += v
-		if i == 3 {
-			idle = v
+		if i == 3 || i == 4 { // idle + iowait
+			idle += v
 		}
 	}
 	return cpuStatX{total: total, idle: idle}, nil

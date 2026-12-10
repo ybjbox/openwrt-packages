@@ -4,11 +4,13 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"io"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"nav/collector/internal/metrics"
@@ -119,4 +121,83 @@ func CollectRouterLogs() *metrics.LogPayload {
 		OpenWrt:   ow,
 		OpenClash: oc,
 	}
+}
+
+// LogGate 对日志采集与上报执行周期节流和内容哈希去重，避免高频率上报时重复抓取与传输相同日志。
+type LogGate struct {
+	minInterval   time.Duration
+	forceResend   time.Duration
+	now           func() time.Time
+	mu            sync.Mutex
+	lastCollectAt time.Time
+	lastSentAt    time.Time
+	lastHash      [32]byte
+	hasSent       bool
+}
+
+func NewLogGate(minInterval, forceResend time.Duration) *LogGate {
+	if minInterval <= 0 {
+		minInterval = 2 * time.Minute
+	}
+	if forceResend <= 0 {
+		forceResend = 10 * time.Minute
+	}
+	return &LogGate{
+		minInterval: minInterval,
+		forceResend: forceResend,
+		now:         time.Now,
+	}
+}
+
+// ShouldCollect 判断本轮是否需要采集系统日志。
+func (g *LogGate) ShouldCollect(force bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if force || g.lastCollectAt.IsZero() {
+		return true
+	}
+	return g.now().Sub(g.lastCollectAt) >= g.minInterval
+}
+
+// MarkCollected 记录一次日志采集触发时间。
+func (g *LogGate) MarkCollected() {
+	g.mu.Lock()
+	g.lastCollectAt = g.now()
+	g.mu.Unlock()
+}
+
+// FilterChanged 若日志与上次已上报内容相同且未到保活重发周期，返回 nil 以跳过重复传输。
+func (g *LogGate) FilterChanged(p *metrics.LogPayload, force bool) *metrics.LogPayload {
+	if p == nil || (len(p.OpenWrt) == 0 && len(p.OpenClash) == 0 && len(p.NAS) == 0) {
+		return nil
+	}
+	sum := hashLogPayload(p)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if !force && g.hasSent && sum == g.lastHash && now.Sub(g.lastSentAt) < g.forceResend {
+		return nil
+	}
+	g.lastHash = sum
+	g.lastSentAt = now
+	g.hasSent = true
+	return p
+}
+
+func hashLogPayload(p *metrics.LogPayload) [32]byte {
+	h := sha256.New()
+	writeLines := func(tag string, lines []string) {
+		h.Write([]byte(tag))
+		h.Write([]byte{0})
+		for _, l := range lines {
+			h.Write([]byte(l))
+			h.Write([]byte{'\n'})
+		}
+	}
+	writeLines("ow", p.OpenWrt)
+	writeLines("oc", p.OpenClash)
+	writeLines("nas", p.NAS)
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }

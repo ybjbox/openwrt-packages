@@ -112,7 +112,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置失败: %w", err)
 	}
 	if c.Push.Interval <= 0 {
-		c.Push.Interval = 60 * time.Second
+		c.Push.Interval = 15 * time.Second
 	}
 	if c.Push.Timeout <= 0 {
 		c.Push.Timeout = 15 * time.Second

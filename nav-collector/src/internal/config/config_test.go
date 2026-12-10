@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestReportWanIPsDefaultAndExplicitDisable(t *testing.T) {
@@ -20,6 +21,9 @@ func TestReportWanIPsDefaultAndExplicitDisable(t *testing.T) {
 	}
 	if !cfg.Push.WanIPsEnabled() {
 		t.Fatalf("expected WanIPsEnabled() true by default")
+	}
+	if cfg.Push.Interval != 15*time.Second {
+		t.Fatalf("expected default Push.Interval=15s, got %v", cfg.Push.Interval)
 	}
 
 	// 2. 显式设为 false 时关闭

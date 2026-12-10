@@ -66,11 +66,45 @@ func parseCPUStat(line string) (cpuStat, error) {
 			continue
 		}
 		total += v
-		if i == 3 { // idle
-			idle = v
+		if i == 3 || i == 4 { // idle + iowait
+			idle += v
 		}
 	}
 	return cpuStat{total: total, idle: idle}, nil
+}
+
+func parseMemInfo(raw string) (float64, error) {
+	var total, avail, free, buffers, cached float64
+	var hasAvail bool
+	for _, line := range strings.Split(raw, "\n") {
+		switch {
+		case strings.HasPrefix(line, "MemTotal:"):
+			total = parseKB(line)
+		case strings.HasPrefix(line, "MemAvailable:"):
+			avail = parseKB(line)
+			hasAvail = true
+		case strings.HasPrefix(line, "MemFree:"):
+			free = parseKB(line)
+		case strings.HasPrefix(line, "Buffers:"):
+			buffers = parseKB(line)
+		case strings.HasPrefix(line, "Cached:"):
+			cached = parseKB(line)
+		}
+	}
+	if total <= 0 {
+		return 0, fmt.Errorf("meminfo 缺少 MemTotal")
+	}
+	if !hasAvail {
+		avail = free + buffers + cached
+	}
+	pct := (total - avail) / total * 100
+	if pct < 0 {
+		return 0, nil
+	}
+	if pct > 100 {
+		return 100, nil
+	}
+	return pct, nil
 }
 
 func readMem(hostProc string) (float64, error) {
@@ -78,18 +112,7 @@ func readMem(hostProc string) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var total, avail float64
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "MemTotal:") {
-			total = parseKB(line)
-		} else if strings.HasPrefix(line, "MemAvailable:") {
-			avail = parseKB(line)
-		}
-	}
-	if total <= 0 {
-		return 0, fmt.Errorf("meminfo 缺少 MemTotal")
-	}
-	return (total - avail) / total * 100, nil
+	return parseMemInfo(string(b))
 }
 
 func parseKB(line string) float64 {
@@ -251,7 +274,7 @@ func (p *LocalProbe) Collect() *metrics.DeviceSample {
 				if len(p.spark) > 48 {
 					p.spark = p.spark[len(p.spark)-48:]
 				}
-				s.Spark = p.spark
+				s.Spark = append([]float64(nil), p.spark...)
 			}
 		}
 		p.prevNetStat[iface] = &netStat{rx: rx, tx: tx}
