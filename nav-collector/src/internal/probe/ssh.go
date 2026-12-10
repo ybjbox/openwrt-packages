@@ -1,10 +1,11 @@
-/* SSH 探针：读取 OpenWrt/iStoreOS 的 WAN 口流量、负载与温度 */
+/* SSH 探针：读取 NAS/远端 Linux 的网卡流量、负载、内存、磁盘容量、CPU、运行时长与温度 */
 package probe
 
 import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,10 @@ echo "---UP---"
 cat /proc/uptime
 echo "---STAT---"
 head -1 /proc/stat
+echo "---MEM---"
+grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null
+echo "---DISK---"
+df -PB1 2>/dev/null | awk 'NR>1 && ($6 ~ /^\/vol[0-9]+$/ || $6 == "/") {print $6, $2, $3, $4}'
 echo "---TEMP---"
 cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1
 `
@@ -116,7 +121,10 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 	if err != nil {
 		return nil, fmt.Errorf("执行命令失败: %w", err)
 	}
+	return p.parseSampleOutput(string(out)), nil
+}
 
+func (p *SSHProbe) parseSampleOutput(raw string) *metrics.DeviceSample {
 	s := &metrics.DeviceSample{
 		ID:     p.cfg.ID,
 		Name:   p.cfg.Name,
@@ -125,10 +133,14 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 	}
 	section := ""
 	trafficHandled := false
-	for _, line := range strings.Split(string(out), "\n") {
+	var memLines []string
+	volDisks := map[string]metrics.DiskInfo{}
+	var rootDisk *metrics.DiskInfo
+
+	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch line {
-		case "---LOAD---", "---UP---", "---STAT---", "---TEMP---":
+		case "---LOAD---", "---UP---", "---STAT---", "---MEM---", "---DISK---", "---TEMP---":
 			section = line
 			continue
 		}
@@ -175,13 +187,107 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 					p.prevCPU = &cs
 				}
 			}
+		case "---MEM---":
+			if strings.TrimSpace(line) != "" {
+				memLines = append(memLines, line)
+			}
+		case "---DISK---":
+			f := strings.Fields(line)
+			if len(f) < 4 {
+				continue
+			}
+			mount := f[0]
+			total, err1 := strconv.ParseUint(f[1], 10, 64)
+			avail, err2 := strconv.ParseUint(f[3], 10, 64)
+			if err1 != nil || err2 != nil || total == 0 {
+				continue
+			}
+			usedPct := (1 - float64(avail)/float64(total)) * 100
+			if usedPct < 0 {
+				usedPct = 0
+			} else if usedPct > 100 {
+				usedPct = 100
+			}
+			di := metrics.DiskInfo{
+				Mount:   mount,
+				UsedPct: usedPct,
+				TotalGB: float64(total) / 1024 / 1024 / 1024,
+			}
+			if mount == "/" {
+				if rootDisk == nil {
+					cp := di
+					rootDisk = &cp
+				}
+			} else if strings.HasPrefix(mount, "/vol") {
+				volDisks[mount] = di
+			}
 		case "---TEMP---":
 			if v, perr := strconv.ParseFloat(strings.TrimSpace(line), 64); perr == nil && v > 0 {
 				s.Temp = v / 1000
 			}
 		}
 	}
-	return s, nil
+
+	if len(memLines) > 0 {
+		if memPct, merr := parseMemInfoText(strings.Join(memLines, "\n")); merr == nil {
+			s.Mem = memPct
+		}
+	}
+	if len(volDisks) > 0 {
+		mounts := make([]string, 0, len(volDisks))
+		for m := range volDisks {
+			mounts = append(mounts, m)
+		}
+		sort.Strings(mounts)
+		for _, m := range mounts {
+			s.Disks = append(s.Disks, volDisks[m])
+		}
+	} else if rootDisk != nil {
+		s.Disks = append(s.Disks, *rootDisk)
+	}
+	return s
+}
+
+func parseMemInfoText(raw string) (float64, error) {
+	var total, avail, free, buffers, cached float64
+	var hasAvail bool
+	parseVal := func(line string) float64 {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			return 0
+		}
+		v, _ := strconv.ParseFloat(f[1], 64)
+		return v
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		switch {
+		case strings.HasPrefix(line, "MemTotal:"):
+			total = parseVal(line)
+		case strings.HasPrefix(line, "MemAvailable:"):
+			avail = parseVal(line)
+			hasAvail = true
+		case strings.HasPrefix(line, "MemFree:"):
+			free = parseVal(line)
+		case strings.HasPrefix(line, "Buffers:"):
+			buffers = parseVal(line)
+		case strings.HasPrefix(line, "Cached:"):
+			cached = parseVal(line)
+		}
+	}
+	if total <= 0 {
+		return 0, fmt.Errorf("meminfo 缺少 MemTotal")
+	}
+	if !hasAvail {
+		avail = free + buffers + cached
+	}
+	pct := (total - avail) / total * 100
+	if pct < 0 {
+		return 0, nil
+	}
+	if pct > 100 {
+		return 100, nil
+	}
+	return pct, nil
 }
 
 // CollectLogs 在开启独立日志开关时抓取 NAS 最近 80 行系统日志并做本地脱敏；失败不影响在线判定

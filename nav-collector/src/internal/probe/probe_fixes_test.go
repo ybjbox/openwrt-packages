@@ -139,3 +139,74 @@ func TestParseCPUStatXIowait(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+func TestSSHProbeParseSampleOutputMemAndDisks(t *testing.T) {
+	p := NewSSH(config.DeviceConfig{ID: "nas", Name: "飞牛 NAS", Kind: "nas", Type: "ssh", WANIface: "enp2s0"})
+	raw1 := strings.Join([]string{
+		"Inter-|   Receive                                                |  Transmit",
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+		"    lo: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0",
+		"enp2s0: 1000 10 0 0 0 0 0 0 500 5 0 0 0 0 0 0",
+		"---LOAD---",
+		"0.42 0.35 0.30 1/200 1234",
+		"---UP---",
+		"86400.50 100000.00",
+		"---STAT---",
+		"cpu  100 0 50 800 50 0 0 0",
+		"---MEM---",
+		"MemTotal:       16000000 kB",
+		"MemFree:         2000000 kB",
+		"MemAvailable:    8000000 kB",
+		"Buffers:          500000 kB",
+		"Cached:          5500000 kB",
+		"---DISK---",
+		"/ 68719476736 34359738368 34359738368",
+		"/vol2 4398046511104 1099511627776 3298534883328",
+		"/vol1 2199023255552 1099511627776 1099511627776",
+		"---TEMP---",
+		"45500",
+	}, "\n")
+
+	s1 := p.parseSampleOutput(raw1)
+	if s1.Mem < 49.9 || s1.Mem > 50.1 {
+		t.Fatalf("expected Mem ~50%%, got %v", s1.Mem)
+	}
+	if s1.Load1 != 0.42 || s1.UptimeS != 86400.5 || s1.Temp != 45.5 {
+		t.Fatalf("unexpected load/uptime/temp: %+v", s1)
+	}
+	if len(s1.Disks) != 2 || s1.Disks[0].Mount != "/vol1" || s1.Disks[1].Mount != "/vol2" {
+		t.Fatalf("expected /vol1 and /vol2 sorted and preferred over /, got %+v", s1.Disks)
+	}
+	if s1.Disks[0].UsedPct < 49.9 || s1.Disks[0].UsedPct > 50.1 || s1.Disks[0].TotalGB < 2047 {
+		t.Fatalf("unexpected /vol1 disk metrics: %+v", s1.Disks[0])
+	}
+
+	// 2nd tick + MemAvailable absent fallback + root disk fallback when no /vol* exists
+	p.prevAt = time.Now().Add(-2 * time.Second)
+	raw2 := strings.Join([]string{
+		"enp2s0: 5000 20 0 0 0 0 0 0 2500 10 0 0 0 0 0 0",
+		"---STAT---",
+		"cpu  200 0 100 1500 50 0 0 0",
+		"---MEM---",
+		"MemTotal:       10000000 kB",
+		"MemFree:         1000000 kB",
+		"Buffers:          500000 kB",
+		"Cached:          1500000 kB",
+		"---DISK---",
+		"/ 107374182400 26843545600 80530636800",
+	}, "\n")
+
+	s2 := p.parseSampleOutput(raw2)
+	if s2.Traffic == nil || s2.Traffic.Iface != "enp2s0" || s2.Traffic.RxBps <= 0 {
+		t.Fatalf("expected enp2s0 traffic on 2nd tick, got %+v", s2.Traffic)
+	}
+	if s2.CPU <= 0 {
+		t.Fatalf("expected non-zero CPU delta on 2nd tick, got %v", s2.CPU)
+	}
+	if s2.Mem < 69.9 || s2.Mem > 70.1 {
+		t.Fatalf("expected Mem fallback ~70%%, got %v", s2.Mem)
+	}
+	if len(s2.Disks) != 1 || s2.Disks[0].Mount != "/" || s2.Disks[0].UsedPct < 24.9 || s2.Disks[0].UsedPct > 25.1 {
+		t.Fatalf("expected / fallback 25%%, got %+v", s2.Disks)
+	}
+}
