@@ -877,7 +877,7 @@ selftest() {
 	C_GISTFILE=cf-ip.txt
 	C_TOKEN=$ST_SCRATCH/definitely-no-such-file
 	C_GISTTOK=SUPERSECRETtoken40characters0000000000000
-	upload_gist >/dev/null 2>&1
+	CFIP_GIST_WINDOW=0 upload_gist >/dev/null 2>&1
 	check '令牌不出现在 curl 的 argv 里（cmdline 全世界可读）' "$(tokcnt "$STUB_ARGV" SUPERSECRET)" '0'
 	check '令牌改从 stdin 的配置进（--config - 这条路真的走通）' "$(tokcnt "$STUB_STDIN" SUPERSECRET)" '1'
 	check '上传请求本身确实发了' "$(tokcnt "$STUB_ARGV" PATCH)" '1'

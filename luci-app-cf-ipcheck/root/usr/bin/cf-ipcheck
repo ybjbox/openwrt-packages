@@ -1005,8 +1005,9 @@ src_maxfs() {
 # 把配置里的源清单落到 src.list：awk 读多个文件要用真文件，BusyBox awk 对
 # 「"-" 当 stdin」的兼容性不值得赌。顺手把本轮结果文件清空。
 src_health_begin() {
-	# P1/SEC-4：给 $SOURCES 加引号防含 ?/* 查询串的 URL 触发路径通配符展开。
-	printf '%s\n' "$SOURCES" | grep . >"$RUN_DIR/src.list" 2>/dev/null || :
+	# P1/SEC-4：给 $SOURCES 加引号防含 ?/* 查询串的 URL 触发路径通配符展开，
+	# 同时用 tr 兼容空格或换行分隔的多条源（如 selftest 或 CFIP_COMMUNITY_SOURCES）。
+	printf '%s\n' "$SOURCES" | tr ' \t' '\n\n' | grep . >"$RUN_DIR/src.list" 2>/dev/null || :
 	: >"$RUN_DIR/src.res" 2>/dev/null || :
 	[ -f "$RUN_DIR/srchealth" ] || : >"$RUN_DIR/srchealth" 2>/dev/null || :
 }
@@ -1294,8 +1295,8 @@ build_pool() {
 		comm_cap=$keep
 	fi
 
-	# P1/SEC-4：逐行计数，避免未加引号的 $SOURCES 触发 glob 展开。
-	nsrc=$(printf '%s\n' "$SOURCES" | grep -c . || true)
+	# P1/SEC-4：逐行计数（兼容空格或换行分隔），避免未加引号的 $SOURCES 触发 glob 展开。
+	nsrc=$(printf '%s\n' "$SOURCES" | tr ' \t' '\n\n' | grep -c . || true)
 	per=0
 	[ "${nsrc:-0}" -gt 0 ] && per=$((comm_cap / nsrc + 1))
 
@@ -2204,9 +2205,9 @@ check_sources() {
 	CF_SRC_FSARG=$(src_maxfs)
 	export CF_NETS CF_SRC_FSARG
 	[ -n "$CF_NETS" ] || log '拿不到官方网段（也没有缓存），检测结果里的「段内」占比记为未知'
-	# P1/SEC-4：写进临时文件按行 read，避免未加引号的 $SOURCES 触发通配符展开。
+	# P1/SEC-4：写进临时文件按行 read（兼容空格或换行分隔），避免未加引号的 $SOURCES 触发通配符展开。
 	cs_sfile=$RUN_DIR/cs.src.$cs_pid
-	printf '%s\n' "$SOURCES" >"$cs_sfile"
+	printf '%s\n' "$SOURCES" | tr ' \t' '\n\n' | grep . >"$cs_sfile" 2>/dev/null || :
 	while IFS= read -r s; do
 		[ -n "$s" ] || continue
 		n=$((n + 1))
