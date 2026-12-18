@@ -42,7 +42,8 @@ reload_service() {
 	# 躺着。所以只在没在跑的时候 start（start 自己会按 enabled 判断该不该起）。
 	#
 	# 判进程不用 pgrep -f：它会连承载这条命令的 ash 包装进程一起匹配上，永远为真。
-	if ps w 2>/dev/null | grep -q "[c]f-ipcheck daemon"; then
+	# P2-4（C-3）：精简 BusyBox 可能不含 ps w 参数，失败时回退无参 ps。
+	if ( ps w 2>/dev/null || ps 2>/dev/null ) | grep -q "[c]f-ipcheck daemon"; then
 		return 0
 	fi
 	start

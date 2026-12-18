@@ -4,14 +4,15 @@
 	var el = CFI.dom.el;
 	var F = CFI.fmt;
 
+	/* P1-4（I-5）：与引擎 progress_set 实际发出的 7 个阶段完全对齐。 */
 	var STAGE_LABEL = {
 		fetch: CFI.T('拉取社区源'),
 		canary: CFI.T('出口自检'),
 		probe: CFI.T('探测候选'),
-		verify: CFI.T('多样本验证'),
+		rank: CFI.T('整理初榜'),
 		colo: CFI.T('识别机房'),
 		speed: CFI.T('测吞吐'),
-		publish: CFI.T('保存结果')
+		upload: CFI.T('上传 Gist')
 	};
 
 	function srcMessage(src) {
@@ -95,8 +96,23 @@
 			return true;
 		}
 
+		/* P1-4（I-7）：引擎 load_config 会过滤非 https:// 行，check-source 序号对应过滤后的清单；
+		 * 前端按同一口径算序号，避免前部有非 https 条目时点单源检测命中错行。 */
+		var HTTPS_URL_RE = /^https:\/\/\S+$/;
+
 		function savedIndex(url) {
-			return url ? src.saved.indexOf(url) : -1;
+			if (!url || !HTTPS_URL_RE.test(url))
+				return -1;
+			var idx = 0;
+			for (var i = 0; i < src.saved.length; i++) {
+				var u = src.saved[i];
+				if (!HTTPS_URL_RE.test(u))
+					continue;
+				if (u === url)
+					return idx;
+				idx++;
+			}
+			return -1;
 		}
 
 		function resultOf(url) {
@@ -433,6 +449,12 @@
 				var ips = p.ips || [];
 				poolHost.appendChild(el('p', { class: 'note' },
 					CFI.T('候选池 %s 个 IP，前 12 个：').format(String(ips.length)) + ' ' + ips.slice(0, 12).join(' ')));
+			} else if (p.state === 'hung') {
+				poolHost.appendChild(CFI.ui.Msg({
+					tone: 'warn',
+					title: CFI.T('预览候选池超时没有回应'),
+					text: CFI.T('可能是某条社区源响应太慢或网络拥堵，稍后再点一次。')
+				}));
 			} else {
 				poolHost.appendChild(CFI.ui.Msg({ tone: 'warn', title: CFI.T('候选池没取到'), text: CFI.T('先确认源清单已保存，再点一次。') }));
 			}
@@ -452,7 +474,7 @@
 		function update(state) {
 			var st = state.status || {};
 			var k;
-			k = CFI.store.roundKey(st);
+			k = CFI.store.roundKey(st) + '##' + CFI.store.stageKey(st);
 			if (k !== last.trace) { last.trace = k; paintTrace(st); }
 			k = String(st.src_bad || 0) + '|' + String(st.src_gone || 0) + '|' + String(st.src_bad_names || '') +
 				'|' + String(st.speed_429 || 0);
@@ -473,5 +495,5 @@
 	}
 
 	CFI.panels = CFI.panels || {};
-	CFI.panels.diag = { mount: mount };
+	CFI.panels.diag = { mount: mount, STAGE_LABEL: STAGE_LABEL };
 })(CFI);

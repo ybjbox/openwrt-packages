@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-cf-ipcheck
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=236
+PKG_RELEASE:=237
 
 # 许可证与维护者是 openwrt/packages 审稿的硬要求（CONTRIBUTING.md：
 # 「A (PKG_)MAINTAINER definition」「A PKG_LICENSE tag ... use SPDX identifiers」，
@@ -10,6 +10,7 @@ PKG_RELEASE:=236
 # 这里只声明 PKG_LICENSE，不写 PKG_LICENSE_FILES —— 那个字段指的是**包目录内**
 # 存在的许可文件，本包目录里没有 LICENSE 文件，写了会让构建去拷一个不存在的文件。
 PKG_LICENSE:=Apache-2.0
+PKG_MAINTAINER:=ybjbox <https://github.com/ybjbox>
 
 LUCI_TITLE:=Cloudflare preferred-IP local checker
 LUCI_DESCRIPTION:=Measures Cloudflare edge IPs from the router itself and publishes a ranked best-ip list.

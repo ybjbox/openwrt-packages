@@ -39,9 +39,16 @@ function sh(sub) {
 	if (all != null)
 		out = all;
 
-	h.close();
+	const rc = h.close();
+	const txt = trim(out);
 
-	return { ok: true, text: trim(out) };
+	/* P2-3（I-8）：捕获子进程退出码；非零且无标准输出（如缺 lib.sh 退出 78）
+	 * 返回 ok:false / text:null，避免被前端误判为「从未运行过」，
+	 * 同时保留正常空输出（rc=0，如空 csv）与带 JSON 输出的非零返回。 */
+	if (rc != null && rc != 0 && txt == '')
+		return { ok: false, text: null, rc: rc };
+
+	return { ok: true, text: txt, rc: rc || 0 };
 }
 
 /* rpcd 的 ucode 沙箱里正则字面量会抛异常（r146 真机实测：方法直接 Unknown error），

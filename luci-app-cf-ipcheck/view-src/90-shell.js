@@ -286,6 +286,10 @@
 
 		function actPool() {
 			act('pool', CFI.ipc.LIMIT.pool, function () { return CFI.ipc.call([ 'pool' ]); }, function (out) {
+				if (out === CFI.ipc.HUNG) {
+					store.patch({ pool: { state: 'hung' } });
+					return;
+				}
 				var ips = [];
 				if (typeof out === 'string')
 					ips = out.split(/\r?\n/).filter(function (x) { return x && x.indexOf('.') > 0; });
@@ -344,6 +348,10 @@
 
 		function actDns() {
 			act('dns', CFI.ipc.LIMIT['dns-sync'], function () { return CFI.ipc.call([ 'dns-sync' ]); }, function (out) {
+				if (out === CFI.ipc.HUNG) {
+					flash('warn', CFI.T('写 DNS 超时没有回应'), CFI.T('Cloudflare API 响应太慢或网络超时；看「日志」确认是否已写入，再决定是否重试。'));
+					return;
+				}
 				var ok = false, partial = false, msg = '';
 				try {
 					var o = JSON.parse(out);
@@ -361,22 +369,34 @@
 		function actCsv() {
 			store.setBusy('csv', true);
 			CFI.ipc.call([ 'csv' ]).then(function (out) {
+				if (closed)
+					return;
 				store.setBusy('csv', false);
 				if (typeof out !== 'string' || !out) {
 					flash('warn', CFI.T('还没有可以下载的结果'), CFI.T('先跑完一轮再下载。'));
 					return;
 				}
+				var url = '';
 				try {
 					var blob = new Blob([ out ], { type: 'text/csv;charset=utf-8' });
-					var a = el('a', { href: URL.createObjectURL(blob), download: 'cf-ipcheck.csv' });
+					url = URL.createObjectURL(blob);
+					var a = el('a', { href: url, download: 'cf-ipcheck.csv' });
 					document.body.appendChild(a);
 					a.click();
 					document.body.removeChild(a);
+					setTimeout(function () {
+						try { URL.revokeObjectURL(url); } catch (e) {}
+					}, 1000);
 				} catch (e) {
+					if (url) {
+						try { URL.revokeObjectURL(url); } catch (e2) {}
+					}
 					flash('bad', CFI.T('下载失败'), String(e.message || e));
 				}
 			}, function () {
-				if (!closed) store.setBusy('csv', false);
+				if (closed)
+					return;
+				store.setBusy('csv', false);
 				flash('bad', CFI.T('下载失败'), CFI.T('这次没有取到引擎的 CSV 数据，请重试。'));
 			});
 		}
@@ -385,25 +405,52 @@
 			if (!text)
 				return;
 			if (navigator.clipboard && navigator.clipboard.writeText) {
+				/* P2-2（E-3）：恢复 1.5s 超时兜底，防部分浏览器 clipboard Promise 永久挂起。 */
+				var settled = false;
+				var timer = setTimeout(function () {
+					if (settled)
+						return;
+					settled = true;
+					legacyCopy(text);
+				}, 1500);
 				navigator.clipboard.writeText(text).then(function () {
+					if (settled)
+						return;
+					settled = true;
+					clearTimeout(timer);
 					flash('ok', CFI.T('已复制'), CFI.T('%s 行已在剪贴板里。').format(String(String(text).split('\n').length)));
-				}, function () { legacyCopy(text); });
+				}, function () {
+					if (settled)
+						return;
+					settled = true;
+					clearTimeout(timer);
+					legacyCopy(text);
+				});
 				return;
 			}
 			legacyCopy(text);
 		}
 
 		function legacyCopy(text) {
+			var ta = null;
 			try {
-				var ta = el('textarea', { value: text });
+				ta = el('textarea', { value: text });
 				ta.style.position = 'fixed';
 				ta.style.opacity = '0';
 				document.body.appendChild(ta);
 				ta.select();
-				document.execCommand('copy');
+				var ok = document.execCommand('copy');
 				document.body.removeChild(ta);
+				ta = null;
+				if (ok === false) {
+					flash('bad', CFI.T('复制失败'), CFI.T('浏览器拒绝脚本写剪贴板，换一个浏览器或手动选中。'));
+					return;
+				}
 				flash('ok', CFI.T('已复制'), '');
 			} catch (e) {
+				if (ta && ta.parentNode) {
+					try { ta.parentNode.removeChild(ta); } catch (e2) {}
+				}
 				flash('bad', CFI.T('复制失败'), CFI.T('浏览器不允许脚本写剪贴板，换一个浏览器或手动选中。'));
 			}
 		}
@@ -609,9 +656,10 @@
 
 			store.select(function (s) {
 				var st = s.status || {};
+				var tick = st.state === 'running' ? Math.floor(Date.now() / 1000) : 0;
 				return [ CFI.store.roundKey(st), CFI.store.stageKey(st),
 					CFI.store.boardKey(st), CFI.store.dcKey(st),
-					CFI.store.footKey(st, s.busy || {}) ].join('##');
+					CFI.store.footKey(st, s.busy || {}), tick ].join('##');
 			}, function (s) { runPane.update(s); });
 
 			store.select(function (s) {
@@ -658,6 +706,8 @@
 
 		function scrollSetGroup() {
 			if (!pendingGroup || !shell || store.get().tab !== 'set')
+				return;
+			if (!/^[A-Za-z0-9_-]+$/.test(String(pendingGroup)))
 				return;
 			if (shell.setPane && shell.setPane.expandGroup && shell.setPane.expandGroup(pendingGroup))
 				return;

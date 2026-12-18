@@ -48,7 +48,7 @@ test('r204 speed_path：URL 进命令串前要过 shq()', () => {
 
 test('r204 凭证：DNS 令牌不进 curl argv', () => {
 	assert.ok(!/-H "Authorization: Bearer \$TOKEN"/.test(applyDns), '还留着把令牌放 argv 的 -H 写法');
-	assert.match(applyDns, /auth_cfg \| "\$CURL" -sS -K -/, '没走 --config - 从 stdin 传头');
+	assert.match(applyDns, /auth_cfg \| "\$CURL" (?:-4 )?-sS -K -/, '没走 --config - 从 stdin 传头');
 	/* dry-run 计划里打码是允许的，但只允许打码形态 */
 	assert.ok(!/Bearer \$TOKEN[^"]*\\n/.test(applyDns.replace(/header = "Authorization: Bearer %s"/g, '')));
 });
@@ -108,7 +108,7 @@ test('r206 源健康账本：护栏与退避', () => {
 	assert.match(engine, /"\$RUN_DIR\/srchealth"/, '账本没落在 RUN_DIR');
 	assert.ok(!/\/etc\/cf-ipcheck\/srchealth/.test(engine), '账本被写到 /etc 去了');
 	/* 404/410 与「超时/5xx/0 IP」要分开判，否则一个改名的仓库会被当成临时抖动一直重试 */
-	assert.match(engine, /\[ "\$code" = 404 \] \|\| \[ "\$code" = 410 \]/, '404/410 没有单独判成 gone');
+	assert.match(engine, /\[ "\$(?:pf_)?code" = 404 \] \|\| \[ "\$(?:pf_)?code" = 410 \]/, '404/410 没有单独判成 gone');
 });
 
 test('r206 源健康账本：接进候选池与状态输出', () => {

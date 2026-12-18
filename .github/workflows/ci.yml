@@ -9,11 +9,11 @@ on:
       sdk_arch:
         description: >-
           OpenWrt SDK 镜像 tag：<arch>-<完整小版本>，例如
-          aarch64_cortex-a53-25.12.5（= 雅典娜 IPQ6018 / LibWrt 25.12 的
-          DISTRIB_ARCH）或 x86_64-25.12.5。写 24.10 这种缺小版本的 tag 会
+          aarch64_cortex-a53-25.12.2（= 雅典娜 IPQ6018 / LibWrt 25.12 的
+          DISTRIB_ARCH，已验证不卡下载）或 x86_64-25.12.2。写 24.10 这种缺小版本的 tag 会
           直接 "image not found"。
         required: false
-        default: aarch64_cortex-a53-25.12.5
+        default: aarch64_cortex-a53-25.12.2
 
 jobs:
   lint-and-busybox:
@@ -61,6 +61,11 @@ jobs:
 
       - name: 对外契约测试
         run: node tests/contract.mjs
+
+      - name: 视图渲染冒烟与 ES5 语法验真
+        run: |
+          node tests/smoke.mjs
+          node -e "new Function(require('fs').readFileSync('luci-app-cf-ipcheck/htdocs/luci-static/resources/view/cf_ipcheck/settings.js','utf8'))"
 
       - name: ingest 字段契约校验（采集器源码 ↔ 字段清单）
         # 防止改了 metrics.go 忘了更新 ingest-fields.txt 清单

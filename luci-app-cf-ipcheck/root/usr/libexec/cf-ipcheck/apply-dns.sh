@@ -142,14 +142,14 @@ done
 if [ -n "${CFIP_UCI:-}" ]; then
 	UCI=$CFIP_UCI
 else
-	UCI=$(find_bin /sbin/uci /usr/sbin/uci /bin/uci /usr/bin/uci) || UCI=''
+	UCI=$(find_bin uci /sbin/uci /usr/sbin/uci /bin/uci /usr/bin/uci) || UCI=''
 fi
-JQ=$(find_bin /usr/bin/jq /usr/sbin/jq /bin/jq) || JQ=''
+JQ=$(find_bin jq /usr/bin/jq /usr/sbin/jq /bin/jq) || JQ=''
 # CFIP_CURL 只为测试留的口子（与引擎的 CFIP_APPLY_DNS 同一性质）：
 # 写路径里「该删哪几条、该留哪几条」的判据是最贵的一段，而它必须靠真实的 API
 # 响应形状才能验。没有这个覆盖点，就只能拿真令牌在真 zone 上试错 —— 那正是
 # 「误删别人记录」最可能发生的场景。正式路径永远走 find_bin 的结果。
-CURL="${CFIP_CURL:-$(find_bin /usr/bin/curl /usr/sbin/curl /bin/curl)}" || CURL=''
+CURL="${CFIP_CURL:-$(find_bin curl /usr/bin/curl /usr/sbin/curl /bin/curl)}" || CURL=''
 
 log() {
 	[ "$DRY" = 1 ] && { printf '[dry-run] %s\n' "$*"; return 0; }
@@ -381,6 +381,16 @@ body_patch() {
 		'{content:$c,proxied:false,ttl:$t,comment:$m}'
 }
 
+# 令牌字符集校验（P0-5 / SEC-3）：令牌通过 `curl -K -` 以 `header = "..."` 喂入，
+# 若含换行符或控制字符会注入额外的 curl 配置指令。Cloudflare API Token 仅含字母、
+# 数字和 _ . -，与引擎 upload_gist 保持同一白名单口径。
+valid_token() {
+	case "${1:-}" in
+		''|*[!A-Za-z0-9_.-]*) return 1 ;;
+	esac
+	return 0
+}
+
 # 令牌只走 stdin 上的 curl 配置（-K -），不进 argv。
 # 为什么：`-H "Authorization: Bearer xxx"` 是命令行参数，会原样出现在
 # /proc/<pid>/cmdline 里 —— 同机任何用户 `cat /proc/*/cmdline` 都能捞到（r204 补的；
@@ -404,11 +414,11 @@ api() {
 	while :; do
 		_t0=$(date +%s)
 		if [ -n "$_body" ]; then
-			_out=$(auth_cfg | "$CURL" -sS -K - --max-time "$REQ_TIMEOUT" -X "$_m" \
+			_out=$(auth_cfg | "$CURL" -4 -sS -K - --connect-timeout 3 --max-time "$REQ_TIMEOUT" -X "$_m" \
 				-H 'Content-Type: application/json' \
 				--data "$_body" "$API$_p" 2>"$_errf")
 		else
-			_out=$(auth_cfg | "$CURL" -sS -K - --max-time "$REQ_TIMEOUT" -X "$_m" "$API$_p" 2>"$_errf")
+			_out=$(auth_cfg | "$CURL" -4 -sS -K - --connect-timeout 3 --max-time "$REQ_TIMEOUT" -X "$_m" "$API$_p" 2>"$_errf")
 		fi
 		_rc=$?
 		_secs=$(( $(date +%s) - _t0 ))
@@ -555,23 +565,31 @@ jp.example.com 1 @NRT' 'example.com' 2>/dev/null)" 'jp.example.com|2|example.com
 	if [ -n "$JQ" ]; then
 		_tmp4="${TMPDIR:-/tmp}/cfip-colo.$$"
 		mkdir -p "$_tmp4" 2>/dev/null
-		printf '{"items":[{"ip":"1.2.3.4","colo":"NRT"},{"ip":"5.6.7.8","colo":"SIN"},{"ip":"9.9.9.9","colo":""},{"ip":"8.8.8.8"}]}' >"$_tmp4/result.json"
-		chk 'round_colos：items 里的机房去重排序（空 colo 不算）' \
-			"$(round_colos "$_tmp4/result.json")" 'NRT,SIN'
+		printf '{"items":[{"ip":"1.2.3.4","colo":"NRT"},{"ip":"5.6.7.8","colo":"SIN"},{"ip":"9.9.9.9","colo":""},{"ip":"8.8.8.8"}],"dc_summary":[{"dc":"KIX","items":[]}]}' >"$_tmp4/result.json"
+		chk 'round_colos：合并 items 与 dc_summary 去重排序（空 colo 不算）' \
+			"$(round_colos "$_tmp4/result.json")" 'KIX,NRT,SIN'
 		chk 'round_colos：没有 result.json 时为空（=本轮没数据）' \
 			"$(round_colos "$_tmp4/nope.json")" ''
 		round_colo_has 'NRT,SIN' NRT; chk 'round_colo_has：命中' "$?" 0
 		round_colo_has 'NRT,SIN' AMS; chk 'round_colo_has：不命中' "$?" 1
 		round_colo_has '' NRT;        chk 'round_colo_has：空集合一律不命中（据此保留记录）' "$?" 1
 		round_colo_has 'SIN,NRT' SIN; chk 'round_colo_has：不受顺序影响' "$?" 0
+		round_colo_has 'KIX,LAX,NRT' 'NRT,KIX'; chk 'P0-5 round_colo_has：多机房目标支持乱序与非连续匹配' "$?" 0
+		round_colo_has 'LAX,SIN' 'NRT,KIX';     chk 'P0-5 round_colo_has：多机房目标全未命中返回 1' "$?" 1
 		chk '不清空的判据：机房不在本轮集合里 ⇒ 保留' \
 			"$(round_colo_has "$(round_colos "$_tmp4/result.json")" AMS; echo $?)" '1'
 		chk '清空的判据：机房确实本轮测过 ⇒ 允许按配置清空' \
-			"$(round_colo_has "$(round_colos "$_tmp4/result.json")" NRT; echo $?)" '0'
+			"$(round_colo_has "$(round_colos "$_tmp4/result.json")" KIX; echo $?)" '0'
 		rm -rf "$_tmp4" 2>/dev/null
 	else
 		printf '[SKIP] 没有 jq：跳过 round_colos 相关断言\n'
 	fi
+
+	# ---- P0-5：令牌字符集白名单（防 curl -K - 换行注入）----
+	valid_token 'abc_123-XYZ.9'; chk 'valid_token：合法令牌放行' "$?" 0
+	valid_token '';              chk 'valid_token：空令牌拒绝' "$?" 1
+	valid_token 'bad"quote';     chk 'valid_token：含引号令牌拒绝' "$?" 1
+	valid_token "$(printf 'line1\noutput = /tmp/x')"; chk 'valid_token：含换行符令牌拒绝' "$?" 1
 
 	# ---- zone_id 缓存 ----
 	_tmp2="${TMPDIR:-/tmp}/cfip-zone.$$"
@@ -750,6 +768,7 @@ fi
 
 [ -n "$TARGETS_RAW" ] || { log '缺 dns_targets（也没配 dns_record），不执行'; exit 2; }
 [ -n "$TOKEN" ]      || { log '缺 dns_token 或 dns_token_file 读不到，不执行'; exit 2; }
+valid_token "$TOKEN" || { log 'dns_token 含非法字符（只允许字母、数字和 _ . -），不执行'; exit 2; }
 
 TTL=${TTL:-60}
 case "$TTL" in
@@ -833,35 +852,57 @@ if [ -z "$CANDIDATES" ]; then
 fi
 CAND_TOTAL=$(printf '%s\n' "$CANDIDATES" | grep -c .)
 
+# 取本轮 result.json 路径：优先 /tmp，路由器重启 /tmp 清空后回退 /etc 持久副本。
+result_file() {
+	if [ -f "$RUN_DIR/result.json" ]; then
+		printf '%s' "$RUN_DIR/result.json"
+	elif [ -f "$ETC_DIR/result.json" ]; then
+		printf '%s' "$ETC_DIR/result.json"
+	fi
+}
+
 # 这些机房本轮的候选 IP：跨机房合并后按 ttfb 升序（每行一个）。
 # 数据取自 result.json 的 dc_summary（每块的 items 已按 ttfb 排好，这里再全局排一次）。
 colo_ips() { # $1=逗号分隔的机房码 $2=ok（默认，只发 2xx/3xx）/ all（不过滤）
 	[ -n "$JQ" ] || return 1
-	[ -f "$RUN_DIR/result.json" ] || return 1
+	_rf=$(result_file)
+	[ -n "$_rf" ] || return 1
 	"$JQ" -r --arg codes ",$1," --arg mode "${2:-ok}" '
 		[ .dc_summary[]? | . as $r
 		  | select($codes | index("," + $r.dc + ","))
 		  | $r.items[]?
 		  | select($mode == "all" or (has("code") | not) or ((.code // 0) >= 200 and (.code // 0) < 400))
 		  | { ip: .ip, t: (.ttfb_ms // 1000000000) } ]
-		| sort_by(.t) | .[].ip' "$RUN_DIR/result.json" 2>/dev/null
+		| sort_by(.t) | .[].ip' "$_rf" 2>/dev/null
 }
 
-# 本轮到底测过哪些机房：result.json 的 items 里每颗 IP 都带 colo（识别不出时空串）。
-# 用途只有一个 —— 分清「这个机房本轮根本没数据」和「测了、但一颗可用的都没有」。
-# 前者绝不能清空记录（重启后 /tmp 是空的、或某轮中途失败时就是这种状态），
-# 后者才按既定语义清空。混为一谈的后果是真机复现过的：5 个 @机房目标全部被清空。
+# 本轮到底测过哪些机房：合并 result.json 的 items[].colo 与 dc_summary[].dc（空串忽略）。
+# P0-5：仅读 items[] 会漏掉「本轮测过但未进全局 Top 10」的机房，导致 @机房清空保护错判；
+# 合并 dc_summary[].dc 后可准确反映本轮实测覆盖的全部机房集合。
 round_colos() { # $1=result.json -> stdout 逗号分隔的机房码（去重、排序）
 	[ -n "$JQ" ] || return 0
 	[ -f "${1:-}" ] || return 0
-	"$JQ" -r '[.items[]? | (.colo // "") | select(. != "")] | unique | join(",")' "$1" 2>/dev/null || true
+	"$JQ" -r '[ (.items[]? | (.colo // "")), (.dc_summary[]? | (.dc // "")) | select(. != "") ] | unique | join(",")' "$1" 2>/dev/null || true
 }
 
-# $1=逗号分隔的机房集合 $2=要查的机房码 -> 0 = 命中
+# $1=逗号分隔的本轮机房集合 $2=要查的机房码（支持逗号分隔多机房，如 NRT,KIX）-> 0 = 任一命中
+# P0-5：同域名多行合并后的 _colo 形如 NRT,KIX，必须逐个拆开匹配，不能整串做子串匹配
+# （ROUND_COLOS 排序为 KIX,LAX,NRT 时整串 NRT,KIX 永远匹配不上）。
 round_colo_has() {
-	case ",${1:-}," in
-		*",$2,"*) return 0 ;;
-	esac
+	_rch_set=",${1:-},"
+	_rch_ifs=$IFS
+	IFS=,
+	set -f
+	# shellcheck disable=SC2086
+	set -- ${2:-}
+	set +f
+	IFS=$_rch_ifs
+	for _rch_c in "$@"; do
+		[ -n "$_rch_c" ] || continue
+		case "$_rch_set" in
+			*",$_rch_c,"*) return 0 ;;
+		esac
+	done
 	return 1
 }
 
@@ -1014,7 +1055,7 @@ handle_target() {
 	# 需要新建的：期望里有、且任何现有记录（含别人的）都没有同 content
 	_add=''
 	for _ip in $_want; do
-		if printf '%s\n' "$_mine" | grep -q ":$_ip\$"; then
+		if printf '%s\n' "$_mine" | awk -F: -v ip="$_ip" '$2 == ip { f = 1; exit } END { exit !f }'; then
 			continue
 		fi
 		if printf '%s' "$_res" | "$JQ" -e --arg c "$_ip" '[.result[]|select(.content==$c)]|length>0' >/dev/null 2>&1; then
@@ -1024,12 +1065,17 @@ handle_target() {
 		_add="$_add $_ip"
 	done
 
-	# 需要删除的：本工具建的、但不在期望内
+	# 需要删除的：本工具建的、但不在期望内；保留的若 ttl/comment/proxied 漂移则 PATCH 更新（P1 / I-4）。
 	_del=''
+	_patch=''
 	for _item in $_mine; do
 		_id=${_item%%:*}
 		_ip=${_item#*:}
 		if ip_in_list "$_ip" "$_want"; then
+			if printf '%s' "$_res" | "$JQ" -e --arg id "$_id" --argjson t "$TTL" --arg m "$COMMENT" \
+				'.result[] | select(.id == $id) | ((.ttl != null and .ttl != $t) or ((.comment // "") != $m) or (.proxied == true))' >/dev/null 2>&1; then
+				_patch="$_patch $_id:$_ip"
+			fi
 			continue
 		fi
 		_del="$_del $_id:$_ip"
@@ -1037,12 +1083,13 @@ handle_target() {
 
 	_add_n=$(printf '%s' "$_add" | wc -w | tr -d ' ')
 	_del_n=$(printf '%s' "$_del" | wc -w | tr -d ' ')
+	_patch_n=$(printf '%s' "$_patch" | wc -w | tr -d ' ')
 	_keep_n=$(( _want_n - _add_n ))
-	# 这里只记计划数；SUM_ADD / SUM_DEL 在下面每次写成功后累加，
+	# 这里只记计划数；SUM_ADD / SUM_DEL / SUM_PATCH 在下面每次写成功后累加，
 	# 这样“部分完成”时汇总的是实际生效数，不是打算做多少。
 
 	# ---- 无差异：直接收工 ----
-	if [ "$_add_n" -eq 0 ] && [ "$_del_n" -eq 0 ]; then
+	if [ "$_add_n" -eq 0 ] && [ "$_del_n" -eq 0 ] && [ "$_patch_n" -eq 0 ]; then
 		# 清理目标没东西可删就安静收工（否则 5 个清理目标各刷一行，纯噪音）
 		[ "$_cleanup" = 1 ] && return 0
 		_note=''
@@ -1084,6 +1131,26 @@ handle_target() {
 				log "$_tag：新增 $_ip 失败（网络），记录未建成；旧记录未动"
 				return "$(ret_code 3)"
 			fi
+		fi
+	done
+
+	# ---- 更新保留记录的元数据（TTL / 备注 / 灰云，P1 / I-4）----
+	for _item in $_patch; do
+		_id=${_item%%:*}
+		_ip=${_item#*:}
+		budget_ok || return "$(ret_code 3)"
+		_body=$(body_patch "$_ip")
+		if _r=$(api PATCH "/zones/$_zid/dns_records/$_id" "$_body"); then
+			if [ "$(printf '%s' "$_r" | "$JQ" -r '.success')" != 'true' ]; then
+				log "$_tag：更新 $_ip 元数据被拒：$(printf '%s' "$_r" | "$JQ" -r '.errors[0].message // "未知错误"')"
+				return "$(ret_code 4)"
+			fi
+			log "$_tag：更新 $_ip 元数据（TTL=$TTL）"
+			WROTE=1
+			SUM_PATCH=$((SUM_PATCH + 1))
+		else
+			log "$_tag：更新 $_ip 元数据失败（网络）"
+			return "$(ret_code 3)"
 		fi
 	done
 
@@ -1131,7 +1198,7 @@ handle_target() {
 	_got=$(printf '%s' "$_verify" | "$JQ" -r '.result[].content')
 	_missing=''
 	for _ip in $_want; do
-		printf '%s\n' "$_got" | grep -qx "$_ip" || _missing="$_missing $_ip"
+		printf '%s\n' "$_got" | grep -qxF "$_ip" || _missing="$_missing $_ip"
 	done
 	# 这里要的是"本工具建的、却不在期望里"的那些，不是"所有本工具建的"。
 	# 变量名沿用 _extra，但判据必须过一遍期望清单 —— 否则正常轮次也会误报"删除没生效"。
@@ -1172,10 +1239,11 @@ SUM_HARD=0
 SUM_KEEP=0
 SUM_ADD=0
 SUM_DEL=0
+SUM_PATCH=0
 _seen=0
 # 「本轮测过哪些机房」在任何写入之前定格：handle_target 用它区分「本轮没数据」
 # （保留记录）与「测了但没可用 IP」（按配置清空）。一个 jq 解析一次，5 个目标共用。
-ROUND_COLOS=$(round_colos "$RUN_DIR/result.json")
+ROUND_COLOS=$(round_colos "$(result_file)")
 while IFS= read -r _spec; do
 	[ -n "$_spec" ] || continue
 	_seen=$((_seen + 1))
@@ -1200,14 +1268,26 @@ EOF
 
 _keep_note=''
 [ "$SUM_KEEP" -gt 0 ] && _keep_note="、$SUM_KEEP 个保留旧记录"
+_patch_note=''
+[ "${SUM_PATCH:-0}" -gt 0 ] && _patch_note=" / 更新 $SUM_PATCH"
+_summary=''
 if [ "$DRY" = 1 ]; then
 	printf '[dry-run] 共 %s 个目标（未联网、未写入）\n' "$TARGET_TOTAL"
 elif [ "$SUM_HARD" -eq 0 ] && [ "$SUM_PARTIAL" -eq 0 ]; then
-	log "DNS 同步完成：$SUM_OK 个记录名已与期望一致$_keep_note（新增 $SUM_ADD / 删除 $SUM_DEL）"
+	_summary="DNS 同步完成：$SUM_OK 个记录名已与期望一致$_keep_note（新增 $SUM_ADD / 删除 $SUM_DEL$_patch_note）"
+	log "$_summary"
 elif [ "$SUM_HARD" -eq 0 ]; then
-	log "DNS 同步部分完成：$SUM_OK 完成、$SUM_PARTIAL 部分完成$_keep_note（共 $TARGET_TOTAL 个记录名；已新增 $SUM_ADD / 已删除 $SUM_DEL）—— 清理或校验没做完，下一轮会接着做"
+	_summary="DNS 同步部分完成：$SUM_OK 完成、$SUM_PARTIAL 部分完成$_keep_note（共 $TARGET_TOTAL 个记录名；已新增 $SUM_ADD / 已删除 $SUM_DEL$_patch_note）—— 清理或校验没做完，下一轮会接着做"
+	log "$_summary"
 else
-	log "DNS 同步结束：$SUM_OK 完成、$SUM_PARTIAL 部分完成、$SUM_HARD 失败$_keep_note（共 $TARGET_TOTAL 个记录名；已新增 $SUM_ADD / 已删除 $SUM_DEL）—— 失败原因见上面各目标那行"
+	_summary="DNS 同步结束：$SUM_OK 完成、$SUM_PARTIAL 部分完成、$SUM_HARD 失败$_keep_note（共 $TARGET_TOTAL 个记录名；已新增 $SUM_ADD / 已删除 $SUM_DEL$_patch_note）—— 失败原因见上面各目标那行"
+	log "$_summary"
+fi
+if [ "$DRY" = 0 ] && [ -n "$_summary" ]; then
+	# P2-3（L-3）：写入轻量状态文件供引擎 diag 与监控读取最近同步结果。
+	printf '%s\t%s\t%s\n' "$(now_iso)" "$_rc_all" "$_summary" >"$RUN_DIR/dns.state.tmp" 2>/dev/null && \
+		chmod 600 "$RUN_DIR/dns.state.tmp" 2>/dev/null && \
+		mv -f "$RUN_DIR/dns.state.tmp" "$RUN_DIR/dns.state" 2>/dev/null || true
 fi
 
 # dns_sync_hook 会把退出码带回页面；多目标时按最后一个失败码报，

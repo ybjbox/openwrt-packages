@@ -222,6 +222,46 @@ chk '旧记录被清掉（确实没有可用 IP）' "$(count_records cf.example.
 chk '日志明说按配置清空' "$(has_log '按配置清空')" yes
 
 reset
+echo "=== 4h. P0-5：仅在 dc_summary 出现的机房 + 多机房目标合并（@NRT,@KIX） ==="
+seed jp.example.com old8 9.9.9.9 cf-ipcheck
+cat >"$S/run/result.json" <<'JSON'
+{"items":[{"ip":"5.5.5.5","code":200,"colo":"SIN"}],
+ "dc_summary":[
+   {"dc":"KIX","items":[]},
+   {"dc":"LAX","items":[{"ip":"6.6.6.6","ttfb_ms":40,"code":200}]}
+ ]}
+JSON
+env MOCK_STORE="$STORE" CFIP_CURL="$MK" CFIP_RUN_DIR="$S/run" CFIP_ETC_DIR="$S/etc" \
+	CFIP_UCI=/bin/false MOCK_CURL="$MK" CFIP_DNS_TOKEN=x \
+	CFIP_DNS_TARGETS="jp.example.com 2 @NRT; jp.example.com 2 @KIX" \
+	sh "$AD" --manual >/dev/null 2>&1; rc=$?
+chk 'P0-5 多机房目标：退出码 0' "$rc" 0
+chk 'P0-5 多机房目标：dc_summary 命中 KIX 且均无可用 IP → 按配置清空' "$(count_records jp.example.com)" 0
+chk 'P0-5 多机房目标：日志明说按配置清空' "$(has_log '按配置清空')" yes
+
+reset
+echo "=== 4i. P0-5：含换行符/非法字符的令牌直接拒写（防 curl -K - 注入） ==="
+seed cf.example.com old9 9.9.9.9 cf-ipcheck
+bad_tok=$(printf 'validpart\noutput = /tmp/pwn')
+env MOCK_STORE="$STORE" CFIP_CURL="$MK" CFIP_RUN_DIR="$S/run" CFIP_ETC_DIR="$S/etc" \
+	CFIP_UCI=/bin/false MOCK_CURL="$MK" CFIP_DNS_TOKEN="$bad_tok" \
+	CFIP_DNS_TARGETS="cf.example.com 1" sh "$AD" --manual --ip 4.4.4.4 >/dev/null 2>&1; rc=$?
+chk 'P0-5 非法令牌退出码 2' "$rc" 2
+chk 'P0-5 非法令牌零写请求（旧记录不动）' "$(count_records cf.example.com)" 1
+chk 'P0-5 日志写明非法字符原因' "$(has_log 'dns_token 含非法字符')" yes
+
+reset
+echo "=== 4j. P1 / I-4：修改 dns_ttl 或 dns_comment 时通过 PATCH 更新保留记录 ==="
+printf '%s|%s|%s|%s|%s|%s\n' "$Z" "cf.example.com" "keep1" "4.4.4.4" "cf-ipcheck" "300" >>"$STORE"
+env MOCK_STORE="$STORE" CFIP_CURL="$MK" CFIP_RUN_DIR="$S/run" CFIP_ETC_DIR="$S/etc" \
+	CFIP_UCI=/bin/false MOCK_CURL="$MK" CFIP_DNS_TOKEN=x CFIP_DNS_TTL=60 CFIP_DNS_COMMENT="home" \
+	CFIP_DNS_TARGETS="cf.example.com 1" sh "$AD" --manual --ip 4.4.4.4 >/dev/null 2>&1; rc=$?
+chk 'P1 PATCH 退出码 0' "$rc" 0
+chk 'P1 PATCH 轨迹记录 TTL=60 与新备注' "$(grep -c '^PATCH|cf.example.com|4.4.4.4|60|cf-ipcheck · home$' "$TRACE")" 1
+chk 'P1 PATCH 未删未重 POST' "$(grep -c '^POST\|^DELETE' "$TRACE")" 0
+chk 'P1 PATCH 后记录 TTL 更新为 60' "$(awk -F'|' '$3=="keep1"{print $6}' "$STORE")" 60
+
+reset
 echo "=== 5. DELETE 失败且记录仍在 → 部分完成（退出码 6） ==="
 seed cf.example.com old2 1.1.1.2 cf-ipcheck
 mk_write_curl

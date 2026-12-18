@@ -124,6 +124,7 @@ fi
 
 # === [4/15] RED LINE 2: bandix restart hint (info only, never fails) ==========
 echo "=== [4/15] Red line 2: bandix restart hint (info only) ==="
+bandix_pkg=0
 hint=0
 while IFS= read -r f; do
     [ -z "$f" ] && continue
@@ -131,13 +132,17 @@ while IFS= read -r f; do
         */root/usr/bin/*|*/root/etc/*) ;;
         *) continue ;;
     esac
-    if grep -q "bandix" "$f" 2>/dev/null && \
-       grep -Eq "restart|/etc/init.d/bandix|service bandix" "$f" 2>/dev/null; then
-        echo "[INFO] possible bandix restart logic in: $f"
-        hint=1
+    if grep -q "bandix" "$f" 2>/dev/null; then
+        bandix_pkg=1
+        if grep -Eq "restart|/etc/init.d/bandix|service bandix" "$f" 2>/dev/null; then
+            echo "[INFO] possible bandix restart logic in: $f"
+            hint=1
+        fi
     fi
 done < "$ALL_FILES"
-if [ "$hint" = 0 ]; then
+if [ "$bandix_pkg" = 0 ]; then
+    echo "[PASS] red-line-2: no bandix integration package in repo (skipped)"
+elif [ "$hint" = 0 ]; then
     echo "[INFO] no explicit bandix restart logic detected; ensure the sync"
     echo "      script restarts bandix after rewriting hostname_bindings.txt"
 fi
@@ -196,7 +201,8 @@ nexec=0
 while IFS= read -r f; do
     [ -z "$f" ] && continue
     case "$f" in
-        */root/usr/bin/*|*/root/etc/init.d/*|*/files/etc/init.d/*) ;;
+        */lib.sh) continue ;;
+        */root/usr/bin/*|*/root/etc/init.d/*|*/files/etc/init.d/*|*/root/usr/libexec/*/*|*/root/etc/uci-defaults/*) ;;
         *) continue ;;
     esac
     first=$(head -n 1 "$f" 2>/dev/null)
@@ -471,29 +477,49 @@ echo "=== [9/15] Red line 9: redraw fingerprints cover the fields they guard ===
 if [ -f "$VIEW" ]; then
     rl9=0
     TMP_FIELDS="/tmp/lint_fields.$$"
-    # 运行区读取的每个状态字段都必须在 store.runKey 的指纹里（r32：漏了 progress
-    # 三项，面板冻在第一帧）。这里按固定清单核对，不再依赖函数名切片。
+    # P1-5（T-1）：同时检查真正生效的切片选择器（roundKey/stageKey/boardKey/dcKey/footKey/rowSig/runKey），
+    # 避免只检废弃的 runKey() 导致 st.recent 或 rowSig 字段漏检。
     MISSING9=0
-    # runKey 的函数体单独切出来（awk 按函数头到行首大括号），后面只在这个片段里找字段。
-    awk '/^[[:space:]]*function runKey\(/,/^[[:space:]]*}/' "$VIEW" > "$TMP_FIELDS"
+    awk '
+        /^[[:space:]]*function (roundKey|stageKey|boardKey|dcKey|footKey|rowSig|runKey)\(/ { in_fn = 1 }
+        in_fn { print }
+        in_fn && /^[[:space:]]*}/ { in_fn = 0 }
+    ' "$VIEW" > "$TMP_FIELDS"
     if [ ! -s "$TMP_FIELDS" ]; then
-        echo "[FAIL] fingerprint: 切不出 store.runKey，这条检查本身失效了"
+        echo "[FAIL] fingerprint: 切不出 store 切片选择器，这条检查本身失效了"
         rl9=1
     fi
-    for fld in state reason finished started intercepted items counts stage stage_done stage_total \
-               upload enabled interval next_run pool qualified usable domains speed_mode \
+    for fld in state reason finished started intercepted items counts stage stage_done stage_total recent \
+               upload enabled interval next_run pool qualified usable below_gate domains speed_mode \
                bypass probe_metric speed_unit dc_summary dc_pick dc_show staleFor gaveUp; do
         if grep -q "st\.$fld" "$VIEW"; then
             if grep -q "st\.$fld" "$TMP_FIELDS"; then
                 :
             else
-                echo "[FAIL] fingerprint: 运行区读 $fld，但 store.runKey 里没有 —— 面板会冻在第一帧"
+                echo "[FAIL] fingerprint: 运行区读 $fld，但切片选择器里没有 —— 面板会冻在第一帧"
                 MISSING9=1
             fi
         fi
     done
+    # 单独钉死行级签名 rowSig 覆盖质量/样本/门槛字段，且 stageKey 覆盖 recent
+    TMP_ROWSIG="/tmp/lint_rowsig.$$"
+    awk '/^[[:space:]]*function rowSig\(/,/^[[:space:]]*}/' "$VIEW" > "$TMP_ROWSIG"
+    for rfld in speed_bps speed_spread speed_samples; do
+        if ! grep -q "it\.$rfld" "$TMP_ROWSIG"; then
+            echo "[FAIL] fingerprint: rowSig 漏了 it.$rfld —— 质量列或抽屉不会刷新"
+            MISSING9=1
+        fi
+    done
+    rm -f "$TMP_ROWSIG"
+    TMP_STAGEKEY="/tmp/lint_stagekey.$$"
+    awk '/^[[:space:]]*function stageKey\(/,/^[[:space:]]*}/' "$VIEW" > "$TMP_STAGEKEY"
+    if ! grep -q "st\.recent" "$TMP_STAGEKEY"; then
+        echo "[FAIL] fingerprint: stageKey 漏了 st.recent —— 运行流水小窗会冻住"
+        MISSING9=1
+    fi
+    rm -f "$TMP_STAGEKEY"
     if [ "$MISSING9" = 0 ]; then
-        echo "[PASS] fingerprint: 运行区读到的状态字段都在 runKey 里"
+        echo "[PASS] fingerprint: 运行区读到的状态字段都在生效的切片指纹里"
     else
         rl9=1
     fi
@@ -874,6 +900,10 @@ if [ -f "$LIB" ]; then
                 rl_lib=1
             fi
         done
+        if [ -f "$f" ] && sed 's/#.*//' "$f" | grep -qE 'find_bin[[:space:]]+/'; then
+            echo "[FAIL] lib: $f 调 find_bin 漏传程序名首参（把绝对路径当成了 \$1）"
+            rl_lib=1
+        fi
     done
     if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         lmode=$(git ls-files -s -- "$LIB" 2>/dev/null | sed -n '1{s/ .*//;p}')

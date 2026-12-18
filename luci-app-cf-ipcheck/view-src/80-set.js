@@ -190,6 +190,8 @@
 		}
 
 		function expandGroup(group) {
+			if (!group || !/^[A-Za-z0-9_-]+$/.test(String(group)))
+				return false;
 			var sec = host.querySelector('.cbi-section[data-group="' + group + '"]');
 			if (!sec)
 				return false;

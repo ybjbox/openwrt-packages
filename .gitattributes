@@ -30,3 +30,5 @@ tests/** text eol=lf
 # 视图源码与构建脚本一律 LF：拼接产物的 sha 必须与平台无关
 luci-app-cf-ipcheck/view-src/** text eol=lf
 tools/** text eol=lf
+**/Makefile text eol=lf
+Makefile text eol=lf

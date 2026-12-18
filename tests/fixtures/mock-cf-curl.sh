@@ -18,7 +18,8 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		-X) shift; method="$1" ;;
 		--data) shift; body="$1" ;;
-		--max-time|-H) shift ;;
+		--max-time|--connect-timeout|-H|-K) shift ;;
+		-4|-sS) ;;
 		*) url="$1" ;;
 	esac
 	shift
@@ -26,7 +27,7 @@ done
 
 zid_of() { printf '%s' "$1" | md5sum | cut -c1-32; }
 
-# 把记录转成 Cloudflare 风格的 JSON
+# 把记录转成 Cloudflare 风格的 JSON（第 6 列 ttl 可选，兼容旧 5 列测试夹具）
 emit_records() {
 	_name=$1
 	awk -F'|' -v n="$_name" '
@@ -35,7 +36,10 @@ emit_records() {
 			if (!first) printf ","
 			first=0
 			gsub(/"/,"",$3); gsub(/"/,"",$4); gsub(/"/,"",$5)
-			printf "{\"id\":\"%s\",\"content\":\"%s\",\"comment\":\"%s\"}", $3, $4, $5
+			if (NF >= 6 && $6 ~ /^[0-9]+$/)
+				printf "{\"id\":\"%s\",\"content\":\"%s\",\"comment\":\"%s\",\"ttl\":%s,\"proxied\":false}", $3, $4, $5, $6
+			else
+				printf "{\"id\":\"%s\",\"content\":\"%s\",\"comment\":\"%s\"}", $3, $4, $5
 		}
 		END { print "]}" }
 	' "$STORE"
@@ -58,8 +62,9 @@ case "$url" in
 			_n=$(printf '%s' "$body" | jq -r .name)
 			_c=$(printf '%s' "$body" | jq -r .content)
 			_m=$(printf '%s' "$body" | jq -r '.comment // ""')
+			_t=$(printf '%s' "$body" | jq -r '.ttl // ""')
 			_rid=$(printf '%s%s%s' "$_n" "$_c" "$$" | md5sum | cut -c1-32)
-			printf '%s|%s|%s|%s|%s\n' "$ZID" "$_n" "$_rid" "$_c" "$_m" >> "$STORE"
+			printf '%s|%s|%s|%s|%s|%s\n' "$ZID" "$_n" "$_rid" "$_c" "$_m" "$_t" >> "$STORE"
 			# 请求轨迹：用来断言"先加后删"的顺序（store 的最终内容看不出顺序）
 			printf 'POST|%s|%s\n' "$_n" "$_c" >> "$STORE.trace"
 			printf '{"success":true,"result":{"id":"%s","content":"%s"}}\n' "$_rid" "$_c"
@@ -77,8 +82,12 @@ case "$url" in
 			printf '{"success":true,"result":{"id":"%s"}}\n' "$_rid"
 		elif [ "$method" = PATCH ]; then
 			_c=$(printf '%s' "$body" | jq -r .content)
-			_rid_esc=$(printf '%s' "$_rid" | sed 's/[\/&]/\\&/g')
-			awk -F'|' -v r="$_rid" -v c="$_c" 'BEGIN{OFS="|"} $3==r {$4=c} {print}' "$STORE" > "$STORE.tmp" && mv "$STORE.tmp" "$STORE"
+			_m=$(printf '%s' "$body" | jq -r '.comment // ""')
+			_t=$(printf '%s' "$body" | jq -r '.ttl // ""')
+			_name_of=$(awk -F'|' -v r="$_rid" '$3==r{print $2}' "$STORE" | head -1)
+			printf 'PATCH|%s|%s|%s|%s\n' "$_name_of" "$_c" "$_t" "$_m" >> "$STORE.trace"
+			awk -F'|' -v r="$_rid" -v c="$_c" -v m="$_m" -v t="$_t" \
+				'BEGIN{OFS="|"} $3==r { $4=c; $5=m; if (t != "") $6=t } {print}' "$STORE" > "$STORE.tmp" && mv "$STORE.tmp" "$STORE"
 			printf '{"success":true,"result":{"id":"%s","content":"%s"}}\n' "$_rid" "$_c"
 		fi
 		;;

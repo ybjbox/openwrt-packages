@@ -55,14 +55,12 @@ test('r232 write_outputs：samples.map 跨轮清空，且与 spread.map 一次�
 	const line = wo.split('\n').find((l) => l.includes('samples.map" \'') || l.includes('-v mp='));
 	assert.ok(line, '没找到写 samples.map 的那条 awk');
 	assert.match(wo, /-v sp="\$RUN_DIR\/spread\.map" -v mp="\$RUN_DIR\/samples\.map"/, 'spread/samples 没合并成一次 awk');
-	/* colored.tsv 从 12 列变 13 列：格式串与参数行一起看，别只改一处 */
-	const fmt = wo.split('\n').find((l) => l.includes("printf '%s\\t"));
+	/* colored.tsv 从 12 列变 13 列：单次 awk 写出，核对格式串与列序 */
+	const fmt = wo.split('\n').find((l) => l.includes('printf "%s\\t%s\\t%s') || l.includes("printf '%s\\t%s\\t%s"));
 	assert.ok(fmt, '没找到写 colored.tsv 的格式串');
-	assert.match(fmt, /(?:%s\\t){12}%s\\n/, 'colored.tsv 的格式串不是 13 列');
-	const args = wo.split('\n').find((l) => l.includes('"$ip" "$code" "$c" "$tls"'));
-	assert.ok(args, '没找到写 colored.tsv 的参数行');
-	assert.match(args, /"\$ip" "\$code" "\$c" "\$tls" "\$ttfb" "\$tot" "\$colo" "\$spd" "\$dom" "\$bg" "\$bsp" "\$spd_sp" "\$spd_smp"/,
-		'colored.tsv 的参数顺序变了');
+	assert.match(fmt, /(?:%[sd]\\t){12}%s\\n/, 'colored.tsv 的格式串不是 13 列');
+	const args = wo.split('\n').find((l) => l.includes('ip, $2, $3, $4, $5, $6, co, sd, $8, bgv, b, sv, mv'));
+	assert.ok(args, 'colored.tsv 的 13 列参数顺序变了');
 	assert.match(wo, /colored\.tsv 的 13 列/, '列序注释还停在 12 列');
 	/* 读 colored 的 while 必须把变量列全：read 会把多余字段并进最后一个变量。
 	 * 注意 write_outputs 里还有两个读 qualified.tsv / ranked.tsv 的 8 列 read，

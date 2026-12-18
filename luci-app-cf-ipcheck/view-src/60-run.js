@@ -40,24 +40,6 @@
 		return bits.join(' · ');
 	}
 
-	function scheduleLine(st) {
-		if (st.enabled == null)
-			return '';
-		if (Number(st.enabled) === 0)
-			return CFI.T('定时实测：关闭');
-		var s;
-		if (st.daily_times)
-			s = CFI.T('定时实测：每天 %s').format(String(st.daily_times).replace(/,/g, ' / '));
-		else
-			s = CFI.T('定时实测：每 %s 小时').format(st.interval != null ? st.interval : '?');
-		if (st.next_run != null && isFinite(Number(st.next_run))) {
-			var d = new Date(Number(st.next_run) * 1000);
-			s += CFI.T('，下一轮约 %s').format(F.pad2(d.getMonth() + 1) + '-' + F.pad2(d.getDate())
-				+ ' ' + F.pad2(d.getHours()) + ':' + F.pad2(d.getMinutes()));
-		}
-		return s;
-	}
-
 	function mount(actions, drawer) {
 		var bui = {
 			/* 键名带 2：老版本把「按速度 + 升序」写进过 board.sort，直接读会继续
@@ -336,9 +318,6 @@
 				var ok = it.code != null && it.code >= 200 && it.code < 300;
 				return el('span', { class: (ok ? 'ok' : 'warn') + ' n', text: it.code != null ? String(it.code) : F.DASH });
 			}
-			if (c.key === 'tcp') return el('span', { class: 'n', text: F.ms(it.connect_ms) });
-			if (c.key === 'tls') return el('span', { class: 'n', text: F.ms(it.tls_ms) });
-			if (c.key === 'total') return el('span', { class: 'n', text: F.ms(it.total_ms) });
 			if (c.key === 'colo') {
 				var colo = it.colo ? String(it.colo) : '';
 				var kids = [ el('span', { class: 'n', text: colo || F.DASH }) ];
@@ -347,7 +326,6 @@
 					kids.push(el('span', { class: 'colo-name', text: cn }));
 				return el('span', { class: 'colocell' }, kids);
 			}
-			if (c.key === 'domain') return el('span', { class: 'dim', text: it.domain || F.DASH });
 			if (c.key === 'ttfb') {
 				var v = metricOf(it, st);
 				var nv = Number(v);
@@ -450,8 +428,11 @@
 			return engineRank(lastItems, ip);
 		}
 
-		/* 时序刻度：建连 / TLS / 等待首字节 / 传输，按总耗时占比 */
-		function timingBlock(it) {
+		/* 时序刻度分解（纯函数，便于单测）：引擎已把 tls_ms 算成 appconnect-connect 的增量，
+		 * ttfb_ms 与 total_ms 是从建连起始的累计耗时，因此 等待 = ttfb - connect - tls，
+		 * 传输 = total - ttfb（P1-4 / I-6：修复此前 tls_ms - connect_ms 重复扣减）。 */
+		function timingSegments(it) {
+			it = it || {};
 			var c = Number(it.connect_ms);
 			var t = Number(it.tls_ms);
 			var f = Number(it.ttfb_ms);
@@ -462,9 +443,15 @@
 					seg.push({ cls: cls, v: v, label: label });
 			}
 			if (isFinite(c)) push('s-connect', c, CFI.T('建连'));
-			if (isFinite(t) && isFinite(c)) push('s-tls', t - c, CFI.T('TLS'));
-			if (isFinite(f) && isFinite(t)) push('s-wait', f - t, CFI.T('等待'));
-			if (isFinite(tot) && isFinite(f)) push('s-xfer', tot - f, CFI.T('传输'));
+			if (isFinite(t)) push('s-tls', t, CFI.T('TLS'));
+			if (isFinite(f)) push('s-wait', Math.max(0, f - (isFinite(c) ? c : 0) - (isFinite(t) ? t : 0)), CFI.T('等待'));
+			if (isFinite(tot) && isFinite(f)) push('s-xfer', Math.max(0, tot - f), CFI.T('传输'));
+			return seg;
+		}
+
+		/* 时序刻度：建连 / TLS / 等待首字节 / 传输，按总耗时占比 */
+		function timingBlock(it) {
+			var seg = timingSegments(it);
 			var sum = 0;
 			seg.forEach(function (s) { sum += s.v; });
 			if (!seg.length || sum <= 0)
@@ -794,6 +781,25 @@
 		};
 	}
 
+	/* 暴露纯函数供离线单测直接验证时序分解公式 */
+	function timingSegmentsPub(it) {
+		it = it || {};
+		var c = Number(it.connect_ms);
+		var t = Number(it.tls_ms);
+		var f = Number(it.ttfb_ms);
+		var tot = Number(it.total_ms);
+		var seg = [];
+		function push(cls, v, label) {
+			if (isFinite(v) && v > 0)
+				seg.push({ cls: cls, v: v, label: label });
+		}
+		if (isFinite(c)) push('s-connect', c, CFI.T('建连'));
+		if (isFinite(t)) push('s-tls', t, CFI.T('TLS'));
+		if (isFinite(f)) push('s-wait', Math.max(0, f - (isFinite(c) ? c : 0) - (isFinite(t) ? t : 0)), CFI.T('等待'));
+		if (isFinite(tot) && isFinite(f)) push('s-xfer', Math.max(0, tot - f), CFI.T('传输'));
+		return seg;
+	}
+
 	CFI.panels = CFI.panels || {};
-	CFI.panels.run = { mount: mount };
+	CFI.panels.run = { mount: mount, timingSegments: timingSegmentsPub };
 })(CFI);

@@ -117,8 +117,8 @@
 		if (!it)
 			return '';
 		return [ it.ip, it.code, it.ttfb_ms, it.total_ms, it.connect_ms, it.tls_ms,
-			it.colo, it.domain, it.speed_mbytes, it.speed_mib, it.loss, it.jitter_ms,
-			it.ray_ok, it.net_ttfb_ms ].join(',');
+			it.colo, it.domain, it.speed_bps, it.speed_mbytes, it.speed_mib, it.loss, it.jitter_ms,
+			it.ray_ok, it.net_ttfb_ms, it.speed_spread, it.speed_samples ].join(',');
 	}
 
 	function itemsSig(items) {
@@ -138,7 +138,8 @@
 
 	function stageKey(st) {
 		st = st || {};
-		return [ st.stage, st.stage_done, st.stage_total, st.upload, st.state ].join('|');
+		var rec = Array.isArray(st.recent) ? st.recent.join('\n') : '';
+		return [ st.stage, st.stage_done, st.stage_total, st.upload, st.state, rec ].join('|');
 	}
 
 	function boardKey(st) {
@@ -177,17 +178,11 @@
 		return JSON.stringify((st.status || {}).dc_summary || []);
 	}
 
-	/* 兼容旧名字：lint red-line-9 按函数体核对运行区读取的每个字段都在指纹里。
-	 * 真正的订阅用上面那几个更细的 key；这个聚合函数保留为契约说明。 */
+	/* 汇总当前真正生效的运行区切片指纹（供 lint red-line-9 与单测校验）。 */
 	function runKey(st) {
 		st = st || {};
-		return [ st.state, st.reason, st.finished, st.started, st.intercepted,
-			(st.items || []).length, JSON.stringify(st.items), JSON.stringify(st.counts),
-			st.stage, st.stage_done, st.stage_total, st.upload,
-			st.enabled, st.interval, st.next_run, st.pool, st.qualified, st.usable, st.below_gate,
-			st.domains, st.speed_mode, st.bypass, st.probe_metric, st.speed_unit,
-			JSON.stringify(st.dc_summary), st.dc_pick, st.dc_show,
-			Math.floor((st.staleFor || 0) / 10), st.gaveUp ? 1 : 0 ].join('|');
+		return [ roundKey(st), stageKey(st), boardKey(st), dcKey(st),
+			st.enabled, st.interval, st.next_run, st.speed_mode, st.bypass, st.gaveUp ? 1 : 0 ].join('##');
 	}
 
 	CFI.store = {

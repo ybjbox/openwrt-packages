@@ -18,6 +18,7 @@ function linkStyle() {
 var CFI_SHELL = null;
 var CFI_ROUTE_SYNC = null;
 var CFI_THEME_BOUND = false;
+var CFI_THEME_UNBIND = null;
 
 return view.extend({
 	load: function () {
@@ -30,20 +31,44 @@ return view.extend({
 		CFI.theme.sync();
 		if (!CFI_THEME_BOUND) {
 			CFI_THEME_BOUND = true;
-			var onTheme = function () { CFI.theme.sync(); };
+			var themeSyncing = false;
+			var onTheme = function () {
+				if (themeSyncing)
+					return;
+				themeSyncing = true;
+				try { CFI.theme.sync(); } finally { themeSyncing = false; }
+			};
+			var mq = null;
 			if (window.matchMedia) {
-				var mq = window.matchMedia('(prefers-color-scheme: dark)');
+				mq = window.matchMedia('(prefers-color-scheme: dark)');
 				if (mq.addEventListener)
 					mq.addEventListener('change', onTheme);
 				else if (mq.addListener)
 					mq.addListener(onTheme);
 			}
-			/* r236：主题自己的暗色开关（FanchmWrt 是 :root[data-darkmode]）不触发
-			   matchMedia，只在 html 上改属性/类。监听它，切主题不用刷新页面。 */
-			if (window.MutationObserver) {
-				new MutationObserver(onTheme).observe(document.documentElement,
+			/* r236 + P2-2（P-3）：监听主题在 html 上的暗色属性切换，并保存引用以便 teardown 成对销毁。 */
+			var obs = null;
+			if (window.MutationObserver && document.documentElement) {
+				obs = new MutationObserver(onTheme);
+				obs.observe(document.documentElement,
 					{ attributes: true, attributeFilter: [ 'data-darkmode', 'class', 'style' ] });
 			}
+			CFI_THEME_UNBIND = function () {
+				if (obs) {
+					try { obs.disconnect(); } catch (e) {}
+					obs = null;
+				}
+				if (mq) {
+					try {
+						if (mq.removeEventListener)
+							mq.removeEventListener('change', onTheme);
+						else if (mq.removeListener)
+							mq.removeListener(onTheme);
+					} catch (e) {}
+					mq = null;
+				}
+				CFI_THEME_BOUND = false;
+			};
 		}
 		var sh = CFI.shell.create(raw);
 		CFI_SHELL = sh;
@@ -109,6 +134,11 @@ return view.extend({
 				CFI_ROUTE_SYNC();
 		} catch (e) {}
 		CFI_ROUTE_SYNC = null;
+		try {
+			if (CFI_THEME_UNBIND)
+				CFI_THEME_UNBIND();
+		} catch (e) {}
+		CFI_THEME_UNBIND = null;
 		return true;
 	}
 });

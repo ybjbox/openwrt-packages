@@ -5,14 +5,16 @@
 与在 GitHub Actions 上跑测速的方案有本质区别：Actions 测的是数据中心的网络，
 不是你家宽带到 Cloudflare 的线路。优选 IP 只有在你自己的线路上测才有意义。
 
-> **当前版本 r219（2026-11-18）**：设备实测 `1.0.0-r219`，四个区（运行 / 诊断 / 日志 / 设置）、
-> 34 个状态字段、56 个 UCI option。r184 那时的设置项精简、字段短说明 `?`、响应式与暗色
-> 适配都在，改动说明见下面各节的专题；下面「配置项」表是**完整 uci 面**，不是设置页当前可见项。
+> **当前状态**：版本以 [`Makefile`](./Makefile) 的 `PKG_RELEASE` 为唯一事实源；四个区（运行 / 诊断 / 日志 / 设置），
+> 自建流式测速端点见 [`docs/spdendpoint/`](./docs/spdendpoint/README.md)，离线自检集位于仓库 `tests/selftest_cf_ipcheck.sh`（不随路由器包安装）。
+> 下面「配置项」表是**完整 uci 面**，不是设置页当前可见项。
 >
-> **r185 → r209 的变化按批次看**（细节见对应小节与 `AUDIT-综合-r203.md`）：
+> **演进摘要**（细节见对应小节与仓库提交记录）：
 >
 > | 版本 | 关键变化 |
 > | :--- | :--- |
+> | r220–r236 | 精测三遍取中位数与 15% 稳定性维度；HTTP 429 端点限流独立提示；`published` / `speed_samples` 显式上报；FanchmWrt 暗色属性监听与 `ETC_DIR` 600 权限加固 |
+> | P0–P3 审查整改 | 修复 TCP 模式 `lat_rank` 列错位、`STOP` 快照与 DNS 防误写、`00:00` 跨日跳点、原子 `mkdir` 锁、`apply-dns.sh` `find_bin`/多机房/令牌防注入/`PATCH` 同步、Windows CRLF 构建；优化候选池预算、51/34/15 评分与 50 MB/s 分档、6 路并发抓源、单 `awk` 重排；前端时序图/`recent`/HUNG/`MutationObserver` 回收/`logTone` 修复；剥离 `selftest` 至 `tests/` 并将 `spdendpoint/` 纳入仓库 |
 > | r185–r196 | 设置项收成 33 项常驻视图；`daily_times` 每天固定时刻、错过不补跑；DNS 目标清单编辑器；契约钉住 34 字段 / 56 option |
 > | r197–r203 | 运行页进度条与「最近 8 条」流水、列显隐菜单、抽屉两栏、排序默认方向修正、去掉榜单搜索框 |
 > | r204 | 安全与正确性：`--resolve` 补端口、无本轮机房数据时拒绝清空 DNS、配置与日志 600、DNS 令牌改走 `curl -K -` |
@@ -237,9 +239,9 @@ apk 无 `mkpkg`）。不想重编固件的话：Actions → CI → Run workflow�
 # 在家
 scp luci-app-cf-ipcheck-1.0.0-r181.apk root@10.0.0.1:/tmp/
 ssh root@10.0.0.1 'apk add --allow-untrusted /tmp/luci-app-cf-ipcheck-1.0.0-r181.apk'
-# 离家（当前环境）
-scp -P 22845 luci-app-cf-ipcheck-1.0.0-r181.apk root@op.403333.xyz:/tmp/
-ssh -p 22845 root@op.403333.xyz 'apk add --allow-untrusted /tmp/luci-app-cf-ipcheck-1.0.0-r181.apk'
+# 离家（公网通道，端口与主机名按实际环境替换）
+scp -P <ssh-port> luci-app-cf-ipcheck-1.0.0-r181.apk root@<router-public-host>:/tmp/
+ssh -p <ssh-port> root@<router-public-host> 'apk add --allow-untrusted /tmp/luci-app-cf-ipcheck-1.0.0-r181.apk'
 ```
 
 包当前是 `PKGARCH := all`，产物在 apk 记账里是 `A:noarch`，所以哪个架构的 SDK 编出来

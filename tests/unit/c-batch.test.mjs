@@ -75,13 +75,13 @@ test('#14 logsKey 认首段', () => {
 	assert.match(STORE, /text\.slice\(0, 40\), text\.slice\(-60\)/, 'key 里没有首段');
 });
 
-test('#16 speed_resort 不再每行 fork grep', () => {
-	const head = ENG.slice(ENG.indexOf('speed_resort() {'), ENG.indexOf('speed_resort() {') + 1200);
-	assert.match(head, /sr_bgset=" \$\(tr '\\n' ' ' <"\$3"\)"/, '集合没有一次性读进变量');
-	const body = ENG.slice(ENG.indexOf('sr_bgset='), ENG.indexOf('sr_bgset=') + 3200);
-	assert.match(body, /case "\$sr_bgset" in \*" \$sr_ip "\*\) sr_bg=1 ;; esac/,
-		'循环里还在 fork grep');
+test('#16 speed_resort 单次 awk 完成排序键计算，不再每行 fork', () => {
+	const start = ENG.indexOf('speed_resort() {');
+	const end = ENG.indexOf('\nspeed_refill() {', start);
+	const body = ENG.slice(start, end > start ? end : start + 4800);
 	assert.ok(!body.includes('grep -qxF'), 'grep -qxF 还在 speed_resort 里');
+	assert.ok(!body.includes('$(speed_score '), 'speed_resort 循环里不应再每行 fork speed_score');
+	assert.match(body, /FILENAME == bgf/, 'below_gate 集合应在单次 awk 内查表');
 });
 
 test('#17 enabled=0 的空转分支也查 stale_self', () => {
