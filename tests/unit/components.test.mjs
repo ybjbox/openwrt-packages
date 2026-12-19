@@ -1057,7 +1057,7 @@ test('r212：窄屏机房明细把宽度让给 IP', () => {
 /* r212：1024 单列时长字段被主题的 input{width:210px} 压住。 */
 test('r212：768–1152 长字段撑满可用宽度', () => {
 	const css = fs.readFileSync(path.join(root, 'luci-app-cf-ipcheck', 'view-src', 'style', '00-app.css'), 'utf8');
-	for (const n of ['probe_domains', 'dns_zone', 'token_file', 'gist_id'])
+	for (const n of ['probe_domains', 'dns_zone', 'gist_id'])
 		assert.match(css, new RegExp('data-name="' + n + '"\\] input'), '长字段 ' + n + ' 缺宽度规则');
 });
 

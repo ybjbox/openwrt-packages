@@ -133,6 +133,8 @@
 		return [ st.state, st.reason, st.intercepted, st.pool, st.qualified, st.usable, st.below_gate,
 			st.published === false ? 0 : 1,
 			JSON.stringify(st.counts || {}), st.started, st.finished, st.domains,
+			st.cfg_domains, st.dns_sync, st.dns_last_rc, st.dns_last_at, st.dns_last_msg,
+			st.sentinel_enabled, st.sentinel_state,
 			Math.floor((st.staleFor || 0) / 10) ].join('|');
 	}
 
@@ -155,8 +157,8 @@
 	function footKey(st, busy) {
 		st = st || {};
 		busy = busy || {};
-		return [ (st.items || []).length, st.state, busy.copy ? 1 : 0, busy.csv ? 1 : 0,
-			busy.dns ? 1 : 0 ].join('|');
+		return [ (st.items || []).length, st.state, st.dns_sync, st.dns_configured,
+			busy.copy ? 1 : 0, busy.csv ? 1 : 0, busy.dns ? 1 : 0 ].join('|');
 	}
 
 	function diagKey(st) {
@@ -175,7 +177,13 @@
 	}
 
 	function setKey(st) {
-		return JSON.stringify((st.status || {}).dc_summary || []);
+		var s = (st && st.status) || {};
+		var b = (st && st.busy) || {};
+		return [
+			JSON.stringify(s.dc_summary || []),
+			s.dns_sync, s.dns_configured, s.dns_last_rc, s.dns_last_at, s.dns_last_msg,
+			b.dns ? 1 : 0
+		].join('|');
 	}
 
 	/* 汇总当前真正生效的运行区切片指纹（供 lint red-line-9 与单测校验）。 */

@@ -1168,8 +1168,6 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 	#view .cfp[class] #cfi-pane-set .cbi-value[data-name="dns_zone"] input,
 	#view .cfp[class] #cfi-pane-set .cbi-value[data-name="dns_comment"] input,
 	#view .cfp[class] #cfi-pane-set .cbi-value[data-name="dns_record"] input,
-	#view .cfp[class] #cfi-pane-set .cbi-value[data-name="token_file"] input,
-	#view .cfp[class] #cfi-pane-set .cbi-value[data-name="dns_token_file"] input,
 	#view .cfp[class] #cfi-pane-set .cbi-value[data-name="gist_id"] input {
 		width: 100%; max-width: 100%; box-sizing: border-box;
 	}
@@ -1287,3 +1285,49 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 @media (min-width: 768px) {
 	header.bg-primary { display: none; }
 }
+
+/* ==== 简化设置与防呆引导新增样式 ==== */
+.cfp .cfp-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cfp .cfp-preset-btn {
+	appearance: none; background: transparent; color: var(--cfi-primary);
+	border: 1px solid var(--cfi-line); border-radius: var(--cfi-r-sm);
+	padding: 3px 8px; font-size: 12px; line-height: 1.4; cursor: pointer;
+}
+.cfp .cfp-preset-btn:hover { border-color: var(--cfi-primary); }
+.cfp .cfp-interval-preview {
+	margin-top: 6px; font-size: 12px; line-height: 1.6;
+	color: var(--cfi-muted); overflow-wrap: break-word;
+}
+.cfp .cfp-domain-hint {
+	margin-top: 6px; font-size: 12px; line-height: 1.5;
+	color: var(--cfi-warn); overflow-wrap: break-word;
+}
+.cfp .cfp-dc-conflict {
+	margin-top: 6px; font-size: 12px; line-height: 1.5;
+	color: var(--cfi-warn); overflow-wrap: break-word;
+}
+.cfp .cfp-dns-bar {
+	display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+	gap: 8px 12px; margin-top: 12px; padding-top: 12px;
+	border-top: 1px solid var(--cfi-line);
+}
+.cfp .cfp-dns-status { font-size: 12px; line-height: 1.5; }
+.cfp .cfp-dns-status.ok { color: var(--cfi-ok); }
+.cfp .cfp-dns-status.warn { color: var(--cfi-warn); }
+.cfp .cfp-dns-status.dim { color: var(--cfi-muted); }
+.cfp .src-official {
+	margin: 0 0 10px; padding: 8px 10px;
+	border: 1px solid var(--cfi-line); border-radius: var(--cfi-r-sm);
+}
+.cfp .src-official-row {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+	margin: 0; font-size: 13px; cursor: pointer;
+}
+.cfp .src-official-title { font-weight: 500; }
+.cfp .src-official-hint { font-size: 12px; color: var(--cfi-muted); }
+.cfp .sum-extra { display: grid; gap: 4px; margin-top: 8px; }
+.cfp .sum-extra-line { font-size: 12px; line-height: 1.5; }
+.cfp .sum-extra-line.ok { color: var(--cfi-ok); }
+.cfp .sum-extra-line.warn { color: var(--cfi-warn); }
+.cfp .sum-extra-line.dim { color: var(--cfi-muted); }
+.cfp-modal .confirm-a { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }

@@ -12,7 +12,7 @@
 		logView.setFilter(bui.logFilter);
 		logView.setFollow(CFI.prefs.getBool(CFI.prefs.NS + 'logs.follow', true));
 		var pausedNote = el('p', { class: 'log-paused', hidden: true },
-			CFI.T('已暂停：不再自动拉取。点「继续」恢复；下面这份是暂停前的最后一份。'));
+			CFI.T('已暂停自动刷新。点「自动刷新：已暂停」恢复；下面这份是暂停前的最后一份。'));
 
 		/* 开关状态不只看文字：选中态同时给底色，便于一眼分辨 */
 		function markToggle(btn, on, warn, pressed) {
@@ -30,7 +30,10 @@
 				btn.node.setAttribute('aria-pressed', on ? 'true' : 'false');
 		}
 
-		var autoBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('自动刷新：开'), onClick: actions.logAuto });
+		var autoBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('自动刷新：开'), onClick: function () {
+			if (actions.logAuto)
+				actions.logAuto();
+		} });
 		var fullBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('只看时刻'), onClick: actions.logFull });
 		var followBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('跟随最新：开'), onClick: function () {
 			var on = !CFI.prefs.getBool(CFI.prefs.NS + 'logs.follow', true);
@@ -38,12 +41,6 @@
 			logView.setFollow(on);
 			followBtn.update({ label: on ? CFI.T('跟随最新：开') : CFI.T('跟随最新：关') });
 			markToggle(followBtn, on, false, true);
-		} });
-		var pauseBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('暂停'), onClick: function () {
-			var on = !CFI.prefs.getBool(CFI.prefs.NS + 'logs.paused', false);
-			CFI.prefs.set(CFI.prefs.NS + 'logs.paused', on ? '1' : '0');
-			if (actions.logPause)
-				actions.logPause(on);
 		} });
 		var refreshBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('立即刷新'), onClick: actions.logs });
 		var copyBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('复制全部'), onClick: actions.copyLogs });
@@ -59,10 +56,10 @@
 			logView.setFilter(bui.logFilter);
 		});
 
-		markToggle(autoBtn, CFI.prefs.get(CFI.prefs.NS + 'logs.auto', '1') !== '0', false, true);
+		var initLive = CFI.prefs.get(CFI.prefs.NS + 'logs.auto', '1') !== '0' && !CFI.prefs.getBool(CFI.prefs.NS + 'logs.paused', false);
+		markToggle(autoBtn, initLive, !initLive, true);
 		markToggle(fullBtn, false, false, false);
 		markToggle(followBtn, CFI.prefs.getBool(CFI.prefs.NS + 'logs.follow', true), false, true);
-		markToggle(pauseBtn, CFI.prefs.getBool(CFI.prefs.NS + 'logs.paused', false), true, false);
 
 		var body = el('article', { class: 'card cfp-logs' }, [
 			el('div', { class: 'card-h' }, [
@@ -71,7 +68,7 @@
 			]),
 			el('div', { class: 'log-bar' }, [
 				el('div', { class: 'log-group log-modes' }, [
-					autoBtn.node, fullBtn.node, pauseBtn.node, followBtn.node
+					autoBtn.node, fullBtn.node, followBtn.node
 				]),
 				el('div', { class: 'log-group log-acts' }, [
 					refreshBtn.node, copyBtn.node, filterSel
@@ -83,14 +80,13 @@
 
 		function paintLogs(state) {
 			var lg = state.logs;
-			autoBtn.update({ label: state.logAuto ? CFI.T('自动刷新：开') : CFI.T('自动刷新：关') });
+			var live = !!state.logAuto && !state.logPaused;
+			autoBtn.update({ label: live ? CFI.T('自动刷新：开') : CFI.T('自动刷新：已暂停') });
 			fullBtn.update({ label: state.logFull ? CFI.T('只看时刻') : CFI.T('显示完整时刻') });
-			pauseBtn.update({ label: state.logPaused ? CFI.T('继续') : CFI.T('暂停') });
-			markToggle(autoBtn, !!state.logAuto, false, true);
+			markToggle(autoBtn, live, !live, true);
 			markToggle(fullBtn, !!state.logFull, false, false);
-			markToggle(pauseBtn, !!state.logPaused, true, false);
 			markToggle(followBtn, CFI.prefs.getBool(CFI.prefs.NS + 'logs.follow', true), false, true);
-			pausedNote.hidden = !state.logPaused;
+			pausedNote.hidden = live;
 			if (!lg) return;
 			if (lg.state === 'ok') {
 				logView.ingest(lg.text);

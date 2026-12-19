@@ -46,29 +46,29 @@
 		var last = { trace: '', src: '', pool: '', busy: '', warn: '' };
 		var uiBusy = {};
 		var src = {
-			sec: null, dyn: null, rows: [], saved: [], synced: '',
+			sec: null, dyn: null, officialCb: null, officialUi: null, savedOfficial: false,
+			rows: [], saved: [], synced: '',
 			full: null, one: {}, busy: '', epoch: 0, dirty: false,
 			attached: false, sig: ''
 		};
 
 		var traceHost = el('div', { class: 'trace' });
-		/* r206：源健康提示。以前「哪条源死了」只在日志里留一句，会被本轮后续几十行
-		   挤掉（小窗只显示最后 8 行），于是能悄无声息烂上两个月。这里把 status 里
-		   带出来的条数摊在诊断页顶部 —— 打开页面就知道，不用先点「检测全部源」。 */
 		var srcWarn = el('div', { class: 'src-warn', hidden: true });
 		var btnCheck = CFI.ui.Button({ kind: 'primary', icon: 'probe', label: CFI.T('检测全部源'), onClick: actions.check });
 		var btnPool = CFI.ui.Button({ kind: 'quiet', label: CFI.T('预览候选池'), onClick: actions.pool });
 		var btnAdd = CFI.ui.Button({ kind: 'link', label: CFI.T('+ 添加一行'), onClick: function () { addRow('', true); } });
+		var officialHost = el('div', { class: 'src-official', hidden: true });
 		var srcHost = el('div', { class: 'srcedit' });
 		var srcNote = el('div', { class: 'src-note' });
 		var poolHost = el('div', { class: 'pool-result' });
 		var srcCount = el('span', { class: 'cfp-sec-count' });
 		var srcCard = el('section', { class: 'cbi-section cfp-src-edit', hidden: true }, [
 			el('div', { class: 'cfp-sec-h' }, [
-				el('h3', { text: CFI.T('源清单') }),
+				el('h3', { text: CFI.T('IP 来源') }),
 				srcCount,
 				el('div', { class: 'cfp-sec-a' }, [ btnCheck.node, btnPool.node ])
 			]),
+			officialHost,
 			el('p', { class: 'note dim', text: CFI.T('每行一个 HTTPS 文本地址；改完点页面底部「保存并应用」，再检测。') }),
 			srcHost,
 			el('div', { class: 'srcedit-add' }, [ btnAdd.node ]),
@@ -141,7 +141,7 @@
 			var pct = ips ? Math.round(100 * (Number(r.cf_in) || 0) / ips) : null;
 			var n = Number(code);
 			return {
-				text: 'HTTP ' + code + ' · ' + CFI.T('段内') + ' ' + (pct == null ? F.DASH : pct + '%') +
+				text: 'HTTP ' + code + ' · ' + CFI.T('CF 官方段') + ' ' + (pct == null ? F.DASH : pct + '%') +
 					' · ' + F.num(ips) + ' IP',
 				tone: (n >= 200 && n < 400) ? 'ok' : 'warn'
 			};
@@ -184,7 +184,7 @@
 			CFI.dom.clear(srcNote);
 			if (src.dirty) {
 				srcNote.appendChild(el('p', { class: 'note warn' },
-					CFI.T('源清单有改动还没生效：先点页面底部「保存并应用」，再检测。')));
+					CFI.T('IP 来源有改动还没生效：先点页面底部「保存并应用」，再检测。')));
 				return;
 			}
 			if (src.full && src.full.state !== 'ok') {
@@ -227,8 +227,9 @@
 		}
 
 		function refreshAll() {
-			src.dirty = !sameList(currentUrls(), src.saved);
-			srcCount.textContent = CFI.T('%s 条源').format(String(currentUrls().length));
+			var offDirty = !!(src.officialUi && (!!src.officialUi.checked !== src.savedOfficial));
+			src.dirty = !sameList(currentUrls(), src.saved) || offDirty;
+			srcCount.textContent = CFI.T('%s 条社区源').format(String(currentUrls().length));
 			src.rows.forEach(refreshRow);
 			refreshActions();
 			paintNote();
@@ -354,6 +355,31 @@
 			if (!sec)
 				return;
 			src.sec = sec;
+			src.officialCb = sec.querySelector('.cbi-value[data-name="use_official_ranges"] input[type="checkbox"]');
+			CFI.dom.clear(officialHost);
+			if (src.officialCb) {
+				src.savedOfficial = !!src.officialCb.checked;
+				var uiCb = el('input', { type: 'checkbox', checked: src.savedOfficial });
+				uiCb.addEventListener('change', function () {
+					src.officialCb.checked = !!uiCb.checked;
+					try {
+						src.officialCb.dispatchEvent(new Event('input', { bubbles: true }));
+						src.officialCb.dispatchEvent(new Event('change', { bubbles: true }));
+					} catch (e) {}
+					refreshAll();
+				});
+				src.officialUi = uiCb;
+				officialHost.appendChild(el('label', { class: 'src-official-row' }, [
+					uiCb,
+					el('span', { class: 'src-official-title', text: CFI.T('同时从 Cloudflare 官方网段随机抽样') }),
+					el('span', { class: 'src-official-hint', text: CFI.T('默认关闭（社区源已足够）；社区源大面积失效时再打开') })
+				]));
+				officialHost.hidden = false;
+			} else {
+				src.officialUi = null;
+				src.savedOfficial = false;
+				officialHost.hidden = true;
+			}
 			src.dyn = sec.querySelector('.cbi-dynlist');
 			if (!src.dyn)
 				return;
@@ -496,7 +522,8 @@
 		return {
 			node: body, update: update,
 			setSourceEditor: setSourceEditor,
-			focusSources: focusSources
+			focusSources: focusSources,
+			isDirty: function () { return !!src.dirty; }
 		};
 	}
 

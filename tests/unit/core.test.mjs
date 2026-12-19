@@ -266,18 +266,23 @@ test('store：run 指纹覆盖进度与机房', () => {
 	assert.notEqual(k3, k4, '机房分布变了必须重画');
 });
 
-test('字段表：41 个字段 + 高级分组，短句与分组双向可查', () => {
+test('字段表：36 个字段 + 高级分组，短句与分组双向可查', () => {
 	const groups = CFI.form.OPTIONS;
 	let n = 0;
 	Object.keys(groups).forEach((g) => { n += groups[g].length; });
-	assert.equal(n, 41); // basic 含 schedule_mode；probeAdv 含网段记忆/哨兵/防抖 4 项
+	assert.equal(n, 36);
+	assert.equal(groups.basic.length, 5);
+	assert.equal(groups.probe.length, 3);
+	assert.equal(groups.dns.length, 6);
+	assert.equal(groups.gist.length, 3);
+	assert.equal(groups.probeAdv.length, 17);
+	assert.equal(groups.sources.length, 2);
 	assert.ok(groups.basic.indexOf('schedule_mode') >= 0);
 	assert.ok(groups.basic.indexOf('daily_times') >= 0);
-	assert.equal(groups.probe.length, 10);
-	assert.equal(groups.probeAdv.length, 18);
-	assert.equal(groups.dns.length, 4);
-	assert.equal(groups.gist.length, 3);
-	assert.ok(groups.probe.indexOf('speed_probe') >= 0);
+	assert.ok(groups.probe.indexOf('speed_mode') >= 0);
+	assert.ok(groups.dns.indexOf('dns_ttl') >= 0);
+	assert.ok(groups.dns.indexOf('dns_keep_pct') >= 0);
+	assert.ok(groups.sources.indexOf('use_official_ranges') >= 0);
 	assert.ok(groups.probeAdv.indexOf('probe_port') >= 0);
 	const map = CFI.form.create();
 	assert.ok(map, 'create() 应返回 Map 实例');
@@ -306,7 +311,7 @@ test('r229 默认值同时给浅灰提示：有 default 的字段必有 placehol
 	assert.deepEqual(bad.map((o) => o.name), [], 'placeholder 与 default 必须一致');
 
 	const withDef = [...uniq.values()].filter((o) => o.default !== undefined && o.default !== '');
-	assert.equal(withDef.length, 29); // 30 处 dflt() 里 daily_times 是空默认
+	assert.equal(withDef.length, 25); // 26 处 dflt() 里 daily_times 是空默认
 });
 
 test('httpCode：把数字状态码翻译成大白话中文描述', () => {

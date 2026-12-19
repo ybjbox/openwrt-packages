@@ -71,6 +71,19 @@ if ! uci -q get cf_ipcheck.@global[0].schedule_mode >/dev/null 2>&1; then
 	fi
 fi
 
+# 简化设置：合并 speed_probe / speed_gate 为显式 speed_mode（gate/show/off）
+if ! uci -q get cf_ipcheck.@global[0].speed_mode >/dev/null 2>&1; then
+	_old_sp=$(uci -q get cf_ipcheck.@global[0].speed_probe 2>/dev/null)
+	_old_sg=$(uci -q get cf_ipcheck.@global[0].speed_gate 2>/dev/null)
+	if [ "${_old_sp:-1}" = 0 ]; then
+		uci -q set 'cf_ipcheck.@global[0].speed_mode=off'
+	elif [ "${_old_sg:-1}" = 0 ]; then
+		uci -q set 'cf_ipcheck.@global[0].speed_mode=show'
+	else
+		uci -q set 'cf_ipcheck.@global[0].speed_mode=gate'
+	fi
+fi
+
 uci -q commit cf_ipcheck
 
 # 配置里有 gist_token / dns_token 明文，而 apk 解包出来的 conffile 是 0644 ——

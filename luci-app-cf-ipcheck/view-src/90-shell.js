@@ -350,6 +350,7 @@
 			act('dns', CFI.ipc.LIMIT['dns-sync'], function () { return CFI.ipc.call([ 'dns-sync' ]); }, function (out) {
 				if (out === CFI.ipc.HUNG) {
 					flash('warn', CFI.T('写 DNS 超时没有回应'), CFI.T('Cloudflare API 响应太慢或网络超时；看「日志」确认是否已写入，再决定是否重试。'));
+					refresh();
 					return;
 				}
 				var ok = false, partial = false, msg = '';
@@ -361,9 +362,54 @@
 				} catch (e) {}
 				var title = ok ? CFI.T('DNS 已更新') : (partial ? CFI.T('DNS 已部分更新') : CFI.T('DNS 没有写成'));
 				flash(ok ? 'ok' : 'warn', title, msg || CFI.T('看「日志」里的最后一行。'));
+				refresh();
 			}, function () {
 				flash('bad', CFI.T('写 DNS 没有回应'), CFI.T('先在设置里打开「DNS 同步」并保存。'));
+				refresh();
 			});
+		}
+
+		function hasUnsavedEdits() {
+			if (!shell)
+				return false;
+			if (shell.setPane && shell.setPane.hasUnsaved && shell.setPane.hasUnsaved())
+				return true;
+			if (shell.diagPane && shell.diagPane.isDirty && shell.diagPane.isDirty())
+				return true;
+			return false;
+		}
+
+		function confirmIfUnsaved(label, proceed) {
+			if (!hasUnsavedEdits() || !shell || !shell.drawer) {
+				proceed();
+				return;
+			}
+			var body = el('div', {}, [
+				el('p', { text: CFI.T('你修改的设置还没点页面底部的「保存并应用」，现在执行「%s」仍会按旧配置运行。').replace('%s', label) }),
+				el('div', { class: 'confirm-a' }, [
+					CFI.ui.Button({ kind: 'primary', label: CFI.T('先去保存'), onClick: function () {
+						shell.drawer.close();
+						var acts = document.querySelector && document.querySelector('.cbi-page-actions');
+						if (acts && acts.scrollIntoView)
+							acts.scrollIntoView({ block: 'center' });
+						else
+							goto('set');
+					} }).node,
+					CFI.ui.Button({ kind: 'quiet', label: CFI.T('仍按旧配置继续'), onClick: function () {
+						shell.drawer.close();
+						proceed();
+					} }).node
+				])
+			]);
+			shell.drawer.open(CFI.T('有未保存的设置改动'), body);
+		}
+
+		function actRunGuarded() {
+			confirmIfUnsaved(CFI.T('立即测速'), actRun);
+		}
+
+		function actDnsGuarded() {
+			confirmIfUnsaved(CFI.T('立即写一次 DNS'), actDns);
 		}
 
 		function actCsv() {
@@ -511,7 +557,7 @@
 
 		function build() {
 			var root = el('div', { class: 'cfp' });
-			var btnRun = CFI.ui.Button({ kind: 'primary', icon: 'play', label: CFI.T('立即测速'), onClick: actRun });
+			var btnRun = CFI.ui.Button({ kind: 'primary', icon: 'play', label: CFI.T('立即测速'), onClick: actRunGuarded });
 			var btnStop = CFI.ui.Button({ kind: 'danger', icon: 'stop', label: CFI.T('停止'), hidden: true, onClick: actStop });
 			var btnRefresh = CFI.ui.Button({ kind: 'quiet', icon: 'refresh', label: CFI.T('刷新'), onClick: function () { refresh(true); } });
 
@@ -560,10 +606,11 @@
 				gotoDiag: function () { goto('diag'); },
 				gotoLogs: function () { goto('logs'); },
 				gotoSet: function () { goto('set'); },
-				run: actRun,
+				gotoBasic: function () { goto('set', 'basic'); },
+				run: actRunGuarded,
 				stop: actStop,
 				refresh: function () { refresh(true); },
-				copy: actCopy, csv: actCsv, dns: actDns, copyText: copyText,
+				copy: actCopy, csv: actCsv, dns: actDnsGuarded, copyText: copyText,
 				testIp: actTestIp,
 				onSelect: function (ip) {
 					if (ip)
@@ -579,10 +626,11 @@
 				logs: logsRefresh,
 				copyLogs: actCopyLogs,
 				logAuto: function () {
-					var on = !store.get().logAuto;
-					store.patch({ logAuto: on });
-					CFI.prefs.set(CFI.prefs.NS + 'logs.auto', on ? '1' : '0');
-					if (on && shouldPollLogs())
+					var live = !(store.get().logAuto && !store.get().logPaused);
+					store.patch({ logAuto: live, logPaused: !live });
+					CFI.prefs.set(CFI.prefs.NS + 'logs.auto', live ? '1' : '0');
+					CFI.prefs.set(CFI.prefs.NS + 'logs.paused', live ? '0' : '1');
+					if (live && shouldPollLogs())
 						startLogPoll();
 					else
 						stopLogPoll();
@@ -597,6 +645,7 @@
 				}
 			});
 			var setPane = CFI.panels.set.mount({
+				dns: actDnsGuarded,
 				getSources: function () {
 					var s = store.get().sources;
 					return s && s.state === 'ok' ? s.rows : [];

@@ -118,12 +118,17 @@
 			CFI.ui.Button({ kind: 'link', label: CFI.T('全部收起'), onClick: function () { setAllFold(true); } }).node
 		]);
 
-		/* ---- 分组折叠：状态存在 cfi3.set.fold（逗号分隔的组名） ---------- */
+		/* ---- 分组折叠：状态存在 cfi3.set.fold2；首次默认折叠高级设置 ---- */
 		var folded = {};
 
 		function loadFolded() {
 			folded = {};
-			String(CFI.prefs.get(CFI.prefs.NS + 'set.fold', '') || '').split(',').forEach(function (g) {
+			var saved = CFI.prefs.get(CFI.prefs.NS + 'set.fold2', null);
+			if (saved === null || saved === undefined) {
+				folded = { probeAdv: 1 };
+				return;
+			}
+			String(saved || '').split(',').forEach(function (g) {
 				if (g)
 					folded[g] = 1;
 			});
@@ -135,7 +140,7 @@
 				if (Object.prototype.hasOwnProperty.call(folded, g) && folded[g])
 					out.push(g);
 			}
-			CFI.prefs.set(CFI.prefs.NS + 'set.fold', out.join(','));
+			CFI.prefs.set(CFI.prefs.NS + 'set.fold2', out.join(','));
 		}
 
 		function setFold(sec, on, remember) {
@@ -246,6 +251,68 @@
 		}
 
 
+		var dnsBar = null;
+		var dnsStatusEl = null;
+		var dnsBtn = null;
+		var lastDnsState = {};
+
+		function dnsStatusText(st) {
+			st = st || {};
+			var rc = Number(st.dns_last_rc);
+			var at = st.dns_last_at ? String(st.dns_last_at) : '';
+			var msg = st.dns_last_msg ? String(st.dns_last_msg) : '';
+			var tm = '';
+			if (at) {
+				var m = /T(\d{2}:\d{2}:\d{2})/.exec(at);
+				tm = m ? m[1] : at;
+			}
+			if (!at && !(rc >= 0))
+				return { text: CFI.T('上次同步：尚未同步过'), tone: 'dim' };
+			if (rc === 0)
+				return { text: CFI.T('上次同步：正常') + (tm ? ' · ' + tm : ''), tone: 'ok' };
+			return {
+				text: CFI.T('上次同步：失败') + (tm ? ' · ' + tm : '') + (msg ? '（' + msg + '）' : ''),
+				tone: 'warn'
+			};
+		}
+
+		function refreshDnsBar(st, busy) {
+			if (!dnsBar)
+				return;
+			st = st || lastDnsState || {};
+			busy = busy || {};
+			var info = dnsStatusText(st);
+			dnsStatusEl.textContent = info.text;
+			dnsStatusEl.className = 'cfp-dns-status ' + info.tone;
+			if (dnsBtn)
+				dnsBtn.update({ disabled: !!busy.dns, busy: !!busy.dns });
+			var syncCb = mapnode && mapnode.querySelector('.cbi-value[data-name="dns_sync"] input[type="checkbox"]');
+			var syncOn = syncCb ? !!syncCb.checked : (Number(st.dns_sync) === 1);
+			dnsBar.hidden = !(syncOn || Number(st.dns_sync) === 1 || st.dns_last_at);
+		}
+
+		function mountDnsBar(node) {
+			var sec = node && node.querySelector && node.querySelector('.cbi-section[data-group="dns"]');
+			if (!sec || !actions.dns)
+				return;
+			dnsStatusEl = el('span', { class: 'cfp-dns-status dim', text: CFI.T('上次同步：尚未同步过') });
+			dnsBtn = CFI.ui.Button({ kind: 'quiet', label: CFI.T('立即写一次 DNS'), onClick: actions.dns });
+			dnsBar = el('div', { class: 'cfp-dns-bar', hidden: true }, [ dnsStatusEl, dnsBtn.node ]);
+			sec.appendChild(dnsBar);
+			var syncCb = sec.querySelector('.cbi-value[data-name="dns_sync"] input[type="checkbox"]');
+			if (syncCb && syncCb.addEventListener) {
+				syncCb.addEventListener('change', function () {
+					refreshDnsBar(lastDnsState, {});
+				});
+			}
+		}
+
+		function hasUnsaved() {
+			if (!host || !host.querySelectorAll)
+				return false;
+			return host.querySelectorAll('.cbi-value.changed').length > 0;
+		}
+
 		function render() {
 			var m = CFI.form.create();
 			return m.render().then(function (node) {
@@ -260,9 +327,16 @@
 				host.appendChild(bar);
 				/* 整张 map 节点进面板：字段留在 map 子树里，CBI 才采得到值 */
 				host.appendChild(node);
-			CFI.form.applyHelp(node);
-			CFI.form.applyDailyPreview(node);
-			snapshotValues();
+				CFI.form.applyHelp(node);
+				CFI.form.applyDailyPreview(node);
+				if (CFI.form.applyIntervalPreview)
+					CFI.form.applyIntervalPreview(node);
+				if (CFI.form.applyDomainHint)
+					CFI.form.applyDomainHint(node);
+				if (CFI.form.applyDcConflictHint)
+					CFI.form.applyDcConflictHint(node);
+				mountDnsBar(node);
+				snapshotValues();
 				host.addEventListener('input', markChanged, true);
 				host.addEventListener('change', markChanged, true);
 				host.addEventListener('keyup', markChanged, true);
@@ -275,14 +349,16 @@
 		function update(state) {
 			if (!mapnode)
 				return;
-			var st = state.status || {};
+			var st = (state && state.status) || {};
+			lastDnsState = st;
 			if (!dnsEditor)
 				dnsEditor = CFI.form.dns.mount(mapnode, st.dc_summary || []);
 			else if (dnsEditor.setCodes)
 				dnsEditor.setCodes(st.dc_summary || []);
+			refreshDnsBar(st, (state && state.busy) || {});
 		}
 
-		return { node: host, render: render, update: update, expandGroup: expandGroup };
+		return { node: host, render: render, update: update, expandGroup: expandGroup, hasUnsaved: hasUnsaved };
 	}
 
 	/* 逐控件的「已改动」判定单独挂出来：单测要能直接喂一行控件验它，

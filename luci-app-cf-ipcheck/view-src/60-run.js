@@ -126,10 +126,13 @@
 		var sumSub = el('span', { class: 'sub' });
 		var sumDomain = el('span');
 		var sumDuration = el('span');
+		var sumDns = el('div', { class: 'sum-extra-line', hidden: true });
+		var sumSentinel = el('div', { class: 'sum-extra-line', hidden: true });
 		var summaryCard = el('article', { class: 'card' }, [
 			el('div', { class: 'card-h' }, [ el('h2', { text: CFI.T('本轮概况') }), sumSub ]),
 			statGrid,
-			el('div', { class: 'footnote' }, [ sumDomain, sumDuration ])
+			el('div', { class: 'footnote' }, [ sumDomain, sumDuration ]),
+			el('div', { class: 'sum-extra' }, [ sumDns, sumSentinel ])
 		]);
 
 		var sortSel = el('select', { class: 'ctl', 'aria-label': CFI.T('排序') }, [
@@ -350,10 +353,7 @@
 				var warnAt = st.probe_metric === 'tcp' ? 150 : 500;
 				var tone = !isFinite(nv) || nv <= 0 ? '' :
 					(nv <= okAt ? ' ok' : (nv <= warnAt ? ' warn' : ' bad'));
-				var kids = [ el('span', { class: 'n' + tone, text: F.ms(v) }) ];
-				if (st.probe_metric !== 'tcp' && it.net_ttfb_ms != null && isFinite(Number(it.net_ttfb_ms)))
-					kids.push(el('span', { class: 'sub n', text: CFI.T('净 %s').format(F.ms(it.net_ttfb_ms)) }));
-				return el('span', {}, kids);
+				return el('span', { class: 'n' + tone, text: F.ms(v) });
 			}
 			if (c.key === 'spd') {
 				var sp = F.speedOf(it, st.speed_unit === 'mib' ? 'mib' : 'mb');
@@ -510,6 +510,7 @@
 				[ CFI.T('TCP 建连'), F.ms(it.connect_ms) + ' ms' ],
 				[ CFI.T('TLS'), F.ms(it.tls_ms) + ' ms' ],
 				[ CFI.T('首字节耗时'), F.ms(it.ttfb_ms) + ' ms' ],
+				[ CFI.T('净首字节'), it.net_ttfb_ms != null && isFinite(Number(it.net_ttfb_ms)) ? (F.ms(it.net_ttfb_ms) + ' ms') : F.DASH ],
 				[ CFI.T('总耗时'), F.ms(it.total_ms) + ' ms' ],
 				[ CFI.T('机房'), it.colo || F.DASH, it.colo ? CFI.colo.name(it.colo) : '' ],
 				[ CFI.T('胜出域名'), it.domain || F.DASH ],
@@ -538,7 +539,7 @@
 				kids.push(tb);
 			kids.push(el('div', { class: 'drawer-a' }, [
 				CFI.ui.Button({ kind: 'primary', label: CFI.T('复制此 IP'), onClick: function () { actions.copyText(String(it.ip || '')); } }).node,
-				CFI.ui.Button({ kind: 'quiet', label: CFI.T('复制为产物行'), onClick: function () { actions.copyText(CFI.T('%s# %s').format(String(it.ip || ''), String(it.colo || ''))); } }).node,
+				CFI.ui.Button({ kind: 'quiet', label: CFI.T('复制 IP#机房'), onClick: function () { actions.copyText(CFI.T('%s# %s').format(String(it.ip || ''), String(it.colo || ''))); } }).node,
 				CFI.ui.Button({ kind: 'quiet', label: CFI.T('只看此机房'), onClick: function () { setColoFilter(String(it.colo || '')); paintBoard(true); } }).node
 			]));
 			return el('div', {}, kids);
@@ -634,6 +635,42 @@
 			var t0 = Date.parse(st.started), t1 = Date.parse(st.finished);
 			sumDuration.textContent = isFinite(t0) && isFinite(t1) && t1 >= t0
 				? CFI.T('耗时 %s s').format(String(Math.round((t1 - t0) / 1000))) : '';
+			if (Number(st.dns_sync) === 1) {
+				var drc = Number(st.dns_last_rc);
+				var dat = st.dns_last_at ? String(st.dns_last_at) : '';
+				var dm = /T(\d{2}:\d{2})/.exec(dat);
+				var dtm = dm ? dm[1] : '';
+				if (!dat && !(drc >= 0)) {
+					sumDns.textContent = CFI.T('DNS 同步：尚未同步过');
+					sumDns.className = 'sum-extra-line dim';
+				} else if (drc === 0) {
+					sumDns.textContent = CFI.T('DNS 同步：正常') + (dtm ? ' · ' + dtm : '');
+					sumDns.className = 'sum-extra-line ok';
+				} else {
+					sumDns.textContent = CFI.T('DNS 同步：异常') + (dtm ? ' · ' + dtm : '');
+					sumDns.className = 'sum-extra-line warn';
+				}
+				sumDns.hidden = false;
+			} else {
+				sumDns.hidden = true;
+			}
+			if (Number(st.sentinel_enabled) === 1) {
+				var sraw = st.sentinel_state ? String(st.sentinel_state) : '';
+				var sparts = sraw ? sraw.split(/\s+/) : [];
+				if (!sparts.length) {
+					sumSentinel.textContent = CFI.T('哨兵巡检：已开启（待巡检）');
+					sumSentinel.className = 'sum-extra-line dim';
+				} else if (sparts[0] === '0') {
+					sumSentinel.textContent = CFI.T('哨兵巡检：正常');
+					sumSentinel.className = 'sum-extra-line ok';
+				} else {
+					sumSentinel.textContent = CFI.T('哨兵巡检：连续异常 %s 次').replace('%s', sparts[0]);
+					sumSentinel.className = 'sum-extra-line warn';
+				}
+				sumSentinel.hidden = false;
+			} else {
+				sumSentinel.hidden = true;
+			}
 			boardSub.textContent = st.state === 'running'
 				? CFI.T('测速中')
 				: (useN ? CFI.T('%s 条可用').format(String(useN)) : '') +
@@ -668,6 +705,16 @@
 					text: CFI.T('这一轮的读数不代表直连质量；关掉代理或改用直连再跑。')
 				}));
 			}
+			if (st.state !== 'error' && st.state !== 'unreachable' && st.state !== 'parse_error') {
+				var effDom = String(st.cfg_domains || st.domains || '').replace(/\s+/g, '');
+				if (effDom === 'www.cloudflare.com') {
+					bannerHost.appendChild(CFI.ui.Msg({
+						tone: 'info', title: CFI.T('正在使用默认示例域名'),
+						text: CFI.T('当前探测域名是 www.cloudflare.com，仅用于开箱演示；建议改为你实际接入 Cloudflare 的域名。'),
+						action: CFI.ui.Button({ kind: 'link', label: CFI.T('去改为我的域名'), onClick: actions.gotoBasic || actions.gotoSet }).node
+					}));
+				}
+			}
 		}
 
 		function paintDc(st) {
@@ -698,6 +745,7 @@
 			var running = st.state === 'running';
 			btnCopy.update({ disabled: !(lastItems.length) || running });
 			btnCsv.update({ disabled: !!busy.csv });
+			btnDns.node.hidden = !(Number(st.dns_sync) === 1 || Number(st.dns_configured) === 1);
 			btnDns.update({ disabled: !!busy.dns, busy: !!busy.dns });
 		}
 

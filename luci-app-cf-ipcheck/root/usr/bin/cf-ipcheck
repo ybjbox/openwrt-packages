@@ -562,6 +562,18 @@ load_config() {
 	# 这一段的名字看着多，但每一个都直接乘在流量或名次上：少一道夹取就是要么
 	# 每轮几十 GB、要么第 11 名永远进不来。
 	C_SPEEDGATE=$(cfg_range speed_gate 1 0 1)
+	# 显式 speed_mode（gate/show/off）优先于旧的双开关 speed_probe/speed_gate；
+	# 缺失时回退兼容旧值，非法值告警后回退。
+	raw_sm=$(cfg speed_mode '')
+	case "$raw_sm" in
+		gate) C_SPEED=1; C_SPEEDGATE=1 ;;
+		show) C_SPEED=1; C_SPEEDGATE=0 ;;
+		off)  C_SPEED=0; C_SPEEDGATE=0 ;;
+		'')   ;;
+		*)
+			cfg_warn "配置项 speed_mode 取值无效（<$(printf '%s' "$raw_sm" | cut -c1-24)>），按旧字段 speed_probe/speed_gate 处理"
+			;;
+	esac
 	C_SPEED_REL=$(cfg_range speed_rel_min 25 0 100)
 	C_SPEED_W=$(cfg_range speed_weight 40 0 100)
 	C_SCREENBYTES=$(cfg_range speed_screen_bytes 4194304 131072 104857600)
@@ -4407,12 +4419,36 @@ do_run() {
 # 把"当前配置里的 enabled / interval_hours"并进 status JSON 再输出。
 # 读时合并、不写进文件：状态文件是上一轮跑的时候写的，而这两个值恰恰是用户
 # 刚在页面上改过的 —— 页面要靠它们说"定时实测开着，下一轮大约几点"。
+runtime_extra_fields() {
+	_re_ds=$(cfg_num dns_sync 0)
+	_re_dc=0
+	if [ "$_re_ds" = 1 ] || [ -n "$(cfg dns_targets '')" ] || [ -n "$(cfg dns_record '')" ]; then
+		_re_dc=1
+	fi
+	_re_drc=-1
+	_re_dat=''
+	_re_dmsg=''
+	if [ -s "$RUN_DIR/dns.state" ]; then
+		IFS="$(printf '\t')" read -r _re_dat _re_drc _re_dmsg <"$RUN_DIR/dns.state"
+		case "${_re_drc:-}" in ''|*[!0-9-]*) _re_drc=-1 ;; esac
+	fi
+	_re_st=''
+	if [ -s "$SENTINEL_STATE" ]; then
+		IFS= read -r _re_st <"$SENTINEL_STATE" || _re_st=''
+		_re_st=$(printf '%s' "$_re_st" | tr '\t' ' ')
+	fi
+	printf ',"cfg_domains":"%s","dns_sync":%s,"dns_configured":%s,"dns_last_rc":%s,"dns_last_at":"%s","dns_last_msg":"%s","sentinel_enabled":%s,"sentinel_state":"%s"' \
+		"$(json_str "${C_DOMAINS:-}")" "$_re_ds" "$_re_dc" "$_re_drc" \
+		"$(json_str "${_re_dat:-}")" "$(json_str "${_re_dmsg:-}")" \
+		"${C_SENTINEL:-1}" "$(json_str "${_re_st:-}")"
+}
+
 merge_cfg() {
 	# upload 也带上：页面的「上传 Gist」那一环节只有开了才会走，
 	# 不给这个信息就只能让那条一直挂着「待做」骗人。
 	# src_* 三个字段（r206）：异常源条数与短名，页面据此在诊断页顶部提示
 	# 「哪条源已经死了」—— 以前只有日志里一句「社区源无结果」。
-	awk -v e="\"enabled\":$(cfg_num enabled 0),\"interval\":$C_INTERVAL,\"daily_times\":\"$(json_str "$C_DAILY")\",\"upload\":$(cfg_num upload_gist 0)$(next_run_epoch)$(src_health_fields)" '
+	awk -v e="\"enabled\":$(cfg_num enabled 0),\"interval\":$C_INTERVAL,\"daily_times\":\"$(json_str "$C_DAILY")\",\"upload\":$(cfg_num upload_gist 0)$(next_run_epoch)$(runtime_extra_fields)$(src_health_fields)" '
 		{ if ((i = match($0, /\}[ \t]*$/)) > 0) $0 = substr($0, 1, i - 1) "," e "}" }
 		{ print }'
 }
