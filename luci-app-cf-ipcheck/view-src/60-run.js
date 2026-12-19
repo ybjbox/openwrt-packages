@@ -20,10 +20,18 @@
 			{ key: 'ip', h: 'IP', cls: 'l' },
 			{ key: 'colo', h: '机房', cls: 'l c-colo', sortable: true },
 			{ key: 'code', h: '状态', cls: 'r' },
-			{ key: 'ttfb', h: st.probe_metric === 'tcp' ? 'TCP' : '首字节', cls: 'r c-ttfb', sortable: true },
+			{ key: 'ttfb', h: st.probe_metric === 'tcp' ? 'TCP (ms)' : '首字节 (ms)', cls: 'r c-ttfb', sortable: true },
 			{ key: 'spd', h: st.speed_unit === 'mib' ? 'MiB/s' : 'MB/s', cls: 'r c-spd', sortable: true },
 			{ key: 'q', h: '质量', cls: 'l c-q', tip: QUALITY_NOTE }
 		];
+	}
+
+	function isBackupItem(it) {
+		if (!it) return false;
+		if (it.below_gate == 1) return true;
+		if (it.code != null && Number(it.code) >= 400) return true;
+		if (it.loss != null && isFinite(Number(it.loss)) && Number(it.loss) >= 0.25) return true;
+		return false;
 	}
 
 	function quality(it) {
@@ -85,6 +93,7 @@
 		})();
 
 		/* ---- 骨架 ---------------------------------------------------- */
+		var heroHost = el('div', { class: 'cfp-hero', hidden: true });
 		var bannerHost = el('div', { class: 'run-banner' });
 		var progressHost = el('div', { class: 'run-progress', hidden: true });
 		var progress = null;
@@ -120,7 +129,7 @@
 		var stQual = statNode(CFI.T('达标'));
 		var stBoard = statNode(CFI.T('榜单'));
 		var stFail = statNode(CFI.T('未达标'), true);
-		var statGrid = el('div', { class: 'stat-grid' }, [
+		var statGrid = el('div', { class: 'stat-grid cfp-metrics' }, [
 			stPool.node, stQual.node, stBoard.node, stFail.node
 		]);
 		var sumSub = el('span', { class: 'sub' });
@@ -129,8 +138,7 @@
 		var sumDns = el('div', { class: 'sum-extra-line', hidden: true });
 		var sumSentinel = el('div', { class: 'sum-extra-line', hidden: true });
 		var summaryCard = el('article', { class: 'card' }, [
-			el('div', { class: 'card-h' }, [ el('h2', { text: CFI.T('本轮概况') }), sumSub ]),
-			statGrid,
+			el('div', { class: 'card-h' }, [ el('h2', { text: CFI.T('本轮信息') }), sumSub ]),
 			el('div', { class: 'footnote' }, [ sumDomain, sumDuration ]),
 			el('div', { class: 'sum-extra' }, [ sumDns, sumSentinel ])
 		]);
@@ -242,6 +250,7 @@
 		}
 
 		var boardWrap = el('div', { class: 'board-wrap' });
+		var backupHost = el('div', { class: 'cfp-backup-host', hidden: true });
 		var boardSub = el('span', { class: 'sub' });
 		var boardSec = el('article', { class: 'card cfp-board', hidden: true }, [
 			el('div', { class: 'card-h' }, [
@@ -250,7 +259,8 @@
 			]),
 			progressHost,
 			recentHost,
-			boardWrap
+			boardWrap,
+			backupHost
 		]);
 
 		var dcList = CFI.ui.DcList({ onTest: actions.testIp });
@@ -268,18 +278,21 @@
 		]);
 
 		var btnCopy = CFI.ui.Button({ kind: 'quiet', icon: 'copy', label: CFI.T('复制榜单 IP'), onClick: actions.copy });
-		var btnCsv = CFI.ui.Button({ kind: 'quiet', label: CFI.T('下载 CSV'), onClick: actions.csv });
-		var btnDns = CFI.ui.Button({ kind: 'quiet', label: CFI.T('立即写一次 DNS'), onClick: actions.dns });
+		var btnCsv = CFI.ui.Button({ kind: 'quiet', icon: 'download', label: CFI.T('下载 CSV'), onClick: actions.csv });
+		var btnDns = CFI.ui.Button({ kind: 'quiet', icon: 'dns', label: CFI.T('立即写一次 DNS'), onClick: actions.dns });
 		var actionsCard = el('article', { class: 'card' }, [
-			el('div', { class: 'card-h' }, [ el('h2', { text: CFI.T('动作') }) ]),
+			el('div', { class: 'card-h' }, [ el('h2', { text: CFI.T('快捷动作') }) ]),
 			el('div', { class: 'action-list' }, [ btnCopy.node, btnCsv.node, btnDns.node ])
 		]);
 
 		var body = el('div', { class: 'run-body' }, [
+			heroHost,
 			bannerHost,
+			statGrid,
+			boardSec,
 			el('div', { class: 'cfp-main' }, [
-				el('div', { class: 'cfp-main-col' }, [ boardSec, dcSec ]),
-				el('aside', { class: 'cfp-side' }, [ summaryCard, actionsCard ])
+				el('div', { class: 'cfp-main-col' }, [ dcSec ]),
+				el('aside', { class: 'cfp-side' }, [ actionsCard, summaryCard ])
 			])
 		]);
 
@@ -425,17 +438,71 @@
 			});
 			return [ st.probe_metric || '', st.speed_unit || '', n > 1 ? 'd' : '' ].join('|');
 		}
+		function paintBackup(rows) {
+			CFI.dom.clear(backupHost);
+			if (!rows || !rows.length) {
+				backupHost.hidden = true;
+				return;
+			}
+			var unit = lastSt.speed_unit === 'mib' ? ' MiB/s' : ' MB/s';
+			var list = el('div', { class: 'cfp-backup-list' });
+			rows.forEach(function (it) {
+				var hi = httpInfo(it.code);
+				var q = quality(it);
+				var sp = F.speedOf(it, lastSt.speed_unit === 'mib' ? 'mib' : 'mb');
+				var row = el('button', {
+					type: 'button',
+					class: 'cfp-backup-row',
+					on: { click: function () { if (it.ip) openDrawer(it.ip); } }
+				}, [
+					el('span', { class: 'ip mono' }, [
+						(CFI.dom && CFI.dom.ipNode) ? CFI.dom.ipNode(it.ip) : el('span', { text: it.ip || '?' }),
+						el('span', { class: 'cfp-backup-tag', text: CFI.T('备选') })
+					]),
+					el('span', { class: 'dim', text: (it.colo || F.DASH) + (it.colo && CFI.colo.name(it.colo) ? ' ' + CFI.colo.name(it.colo) : '') }),
+					el('span', { class: hi.tone ? (hi.tone + ' n') : 'n', text: hi.text, title: hi.detail }),
+					el('span', { class: 'n dim', text: F.ms(metricOf(it, lastSt)) + ' ms' }),
+					el('span', { class: 'n dim', text: sp > 0 ? (F.mbps(sp) + unit) : F.DASH }),
+					el('span', { class: 'q', text: q || F.DASH })
+				]);
+				list.appendChild(row);
+			});
+			var det = el('details', { class: 'cfp-backup-box' }, [
+				el('summary', { class: 'cfp-backup-sum', text: CFI.T('异常 / 仅作备选（%s 条）· 点此展开查看').replace('%s', String(rows.length)) }),
+				list
+			]);
+			backupHost.appendChild(det);
+			backupHost.hidden = false;
+		}
+
 		function paintBoard(force) {
-			var rows = sortedFiltered(lastItems);
-			maxSpeed = maxSpeedOf(rows);
+			var allRows = sortedFiltered(lastItems);
+			var mainRows = allRows;
+			var backupRows = [];
+			if (bui.filter === 'all') {
+				var clean = [];
+				var abnormal = [];
+				for (var bi = 0; bi < allRows.length; bi++) {
+					if (isBackupItem(allRows[bi]))
+						abnormal.push(allRows[bi]);
+					else
+						clean.push(allRows[bi]);
+				}
+				if (clean.length && abnormal.length) {
+					mainRows = clean;
+					backupRows = abnormal;
+				}
+			}
+			maxSpeed = maxSpeedOf(allRows);
 			var cs = colsSig(lastSt);
 			if (!table || cs !== lastCols) {
 				makeTable();
 				lastCols = cs;
 			}
-			table.update({ rows: rows, sort: bui.sort, selected: bui.sel, hidden: hiddenCols });
+			table.update({ rows: mainRows, sort: bui.sort, selected: bui.sel, hidden: hiddenCols });
 			if (table.paintHead)
 				table.paintHead(bui.sort);
+			paintBackup(backupRows);
 		}
 
 		/* ---- 抽屉 ---------------------------------------------------- */
@@ -682,7 +749,44 @@
 						? CFI.T('；本轮无可发布 IP，best-ip.txt 仍是上一轮') : '');
 		}
 
+		function paintHero(st) {
+			CFI.dom.clear(heroHost);
+			var items = st.items || [];
+			if (st.state !== 'done' || !items.length || st.intercepted == 1) {
+				heroHost.hidden = true;
+				return;
+			}
+			var top = items[0];
+			var colo = top.colo ? (CFI.colo.name(top.colo) || top.colo) : '';
+			var unit = st.speed_unit === 'mib' ? ' MiB/s' : ' MB/s';
+			var sp = F.speedOf(top, st.speed_unit === 'mib' ? 'mib' : 'mb');
+			var verdict = CFI.T('当前优选健康 · 首选') + (colo ? ' ' + colo : '') + ' ' + (top.ip || '') +
+				'（' + F.ms(metricOf(top, st)) + ' ms' + (sp > 0 ? ' / ' + F.mbps(sp) + unit : '') + '）';
+			var leftKids = [
+				el('span', { class: 'cfp-hero-main' }, [
+					el('i', { class: 'cfp-hero-dot', 'aria-hidden': 'true' }),
+					el('span', { class: 'cfp-hero-text', text: verdict })
+				])
+			];
+			if (Number(st.dns_sync) === 1 && Number(st.dns_last_rc) === 0)
+				leftKids.push(el('span', { class: 'cfp-hero-tag ok', text: CFI.T('DNS 已同步') }));
+			if (Number(st.sentinel_enabled) === 1 && String(st.sentinel_state || '').charAt(0) === '0')
+				leftKids.push(el('span', { class: 'cfp-hero-tag ok', text: CFI.T('哨兵正常') }));
+			var bar = [ el('div', { class: 'cfp-hero-left' }, leftKids) ];
+			var nb = Number(st.src_bad) || 0;
+			if (nb > 0 && actions.gotoDiag) {
+				bar.push(el('button', {
+					type: 'button', class: 'cfp-hero-warn',
+					text: CFI.T('%s 条源已失效 → 去处理').replace('%s', String(nb)),
+					on: { click: actions.gotoDiag }
+				}));
+			}
+			heroHost.appendChild(el('div', { class: 'cfp-hero-in' }, bar));
+			heroHost.hidden = false;
+		}
+
 		function paintBanner(st) {
+			paintHero(st);
 			CFI.dom.clear(bannerHost);
 			if (st.state === 'never_run') {
 				bannerHost.appendChild(CFI.ui.Empty({

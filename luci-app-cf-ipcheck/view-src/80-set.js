@@ -118,14 +118,14 @@
 			CFI.ui.Button({ kind: 'link', label: CFI.T('全部收起'), onClick: function () { setAllFold(true); } }).node
 		]);
 
-		/* ---- 分组折叠：状态存在 cfi3.set.fold2；首次默认折叠高级设置 ---- */
+		/* ---- 分组折叠：状态存在 cfi3.set.fold3；首次默认折叠高级设置与 Gist 上传 ---- */
 		var folded = {};
 
 		function loadFolded() {
 			folded = {};
-			var saved = CFI.prefs.get(CFI.prefs.NS + 'set.fold2', null);
+			var saved = CFI.prefs.get(CFI.prefs.NS + 'set.fold3', null);
 			if (saved === null || saved === undefined) {
-				folded = { probeAdv: 1 };
+				folded = { probeAdv: 1, gist: 1 };
 				return;
 			}
 			String(saved || '').split(',').forEach(function (g) {
@@ -140,7 +140,7 @@
 				if (Object.prototype.hasOwnProperty.call(folded, g) && folded[g])
 					out.push(g);
 			}
-			CFI.prefs.set(CFI.prefs.NS + 'set.fold2', out.join(','));
+			CFI.prefs.set(CFI.prefs.NS + 'set.fold3', out.join(','));
 		}
 
 		function setFold(sec, on, remember) {
@@ -235,6 +235,8 @@
 			var run = function () {
 				applyChanged();
 				countPending();
+				if (actions.onDirtyChange)
+					actions.onDirtyChange();
 			};
 			if (typeof setTimeout === 'function')
 				setTimeout(run, 0);

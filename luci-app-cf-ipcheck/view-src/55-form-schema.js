@@ -238,8 +238,8 @@
 			var pb = CFI.dom.el('button', {
 				type: 'button',
 				'class': 'cfp-preset-btn',
-				title: p.value,
-				text: CFI.T(p.label) + ' (' + p.value + ')'
+				title: p.label + '：' + p.value,
+				text: CFI.T(p.label)
 			});
 			pb.addEventListener('click', (function (val, inp) {
 				return function (ev) {

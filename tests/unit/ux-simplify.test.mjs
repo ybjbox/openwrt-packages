@@ -213,10 +213,10 @@ test('daily_times 预设与提示、interval 流量估算、默认域名提示�
 	assert.equal(warnEl.hidden, true);
 });
 
-test('80-set.js：默认折叠 probeAdv；70-diag.js：统一 IP 来源；75-logs.js：单按钮自动刷新', () => {
+test('80-set.js：默认折叠 probeAdv 与 gist；70-diag.js：统一 IP 来源；75-logs.js：单按钮与诊断条；60-run.js：瑞士极简结构', () => {
 	const setJs = readSrc('80-set.js');
-	assert.match(setJs, /set\.fold2/);
-	assert.match(setJs, /folded = \{ probeAdv: 1 \}/);
+	assert.match(setJs, /set\.fold3/);
+	assert.match(setJs, /folded = \{ probeAdv: 1, gist: 1 \}/);
 	assert.match(setJs, /cfp-dns-bar/);
 	assert.match(setJs, /hasUnsaved: hasUnsaved/);
 
@@ -224,16 +224,29 @@ test('80-set.js：默认折叠 probeAdv；70-diag.js：统一 IP 来源；75-log
 	assert.match(diagJs, /CFI\.T\('IP 来源'\)/);
 	assert.match(diagJs, /use_official_ranges/);
 	assert.match(diagJs, /CF 官方段/);
+	assert.match(diagJs, /is-bad/);
 	assert.match(diagJs, /isDirty:/);
 
 	const logsJs = readSrc('75-logs.js');
 	assert.ok(!logsJs.includes('pauseBtn'), '暂停按钮已合并进自动刷新开关');
 	assert.match(logsJs, /自动刷新：已暂停/);
+	assert.match(logsJs, /log-diag-bar/);
+	assert.match(logsJs, /只看问题/);
 
 	const runJs = readSrc('60-run.js');
+	assert.match(runJs, /cfp-hero/);
+	assert.match(runJs, /cfp-metrics/);
+	assert.match(runJs, /cfp-backup-box/);
 	assert.match(runJs, /复制 IP#机房/);
 	assert.match(runJs, /正在使用默认示例域名/);
 	assert.match(runJs, /btnDns\.node\.hidden/);
+
+	const coreJs = readSrc('10-core.js');
+	assert.match(coreJs, /case 'speed': return T\('下载不达标'\)/);
+
+	const shellJs = readSrc('90-shell.js');
+	assert.match(shellJs, /cfp-savebar/);
+	assert.match(shellJs, /IP 来源与诊断/);
 });
 
 test('引擎：speed_mode 优先于旧双开关，merge_cfg 输出运行态摘要字段', () => {

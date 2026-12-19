@@ -557,7 +557,7 @@
 
 		function build() {
 			var root = el('div', { class: 'cfp' });
-			var btnRun = CFI.ui.Button({ kind: 'primary', icon: 'play', label: CFI.T('立即测速'), onClick: actRunGuarded });
+			var btnRun = CFI.ui.Button({ kind: 'primary', icon: 'speed', label: CFI.T('立即测速'), onClick: actRunGuarded });
 			var btnStop = CFI.ui.Button({ kind: 'danger', icon: 'stop', label: CFI.T('停止'), hidden: true, onClick: actStop });
 			var btnRefresh = CFI.ui.Button({ kind: 'quiet', icon: 'refresh', label: CFI.T('刷新'), onClick: function () { refresh(true); } });
 
@@ -590,7 +590,7 @@
 			var flashHost = el('div', { class: 'flashes', role: 'status', 'aria-live': 'polite' });
 			var tabs = CFI.ui.Tabs([
 				{ id: 'run', label: CFI.T('运行') },
-				{ id: 'diag', label: CFI.T('诊断') },
+				{ id: 'diag', label: CFI.T('IP 来源与诊断') },
 				{ id: 'logs', label: CFI.T('日志') },
 				{ id: 'set', label: CFI.T('设置') }
 			], 'run', function (z) { goto(z); });
@@ -619,12 +619,42 @@
 						CFI.nav.writeRoute(store.get().tab || 'run', '', '', false);
 				}
 			}, drawer);
+			var saveBar = el('div', { class: 'cfp-savebar', hidden: true }, [
+				el('span', { class: 'cfp-savebar-t', text: CFI.T('有未保存的设置更改') }),
+				el('div', { class: 'cfp-savebar-a' }, [
+					CFI.ui.Button({ kind: 'quiet', label: CFI.T('放弃修改'), onClick: function () {
+						var rst = document.querySelector && document.querySelector('.cbi-page-actions .cbi-button-reset');
+						if (rst && rst.click)
+							rst.click();
+						else if (typeof window !== 'undefined' && window.location && window.location.reload)
+							window.location.reload();
+					} }).node,
+					CFI.ui.Button({ kind: 'primary', label: CFI.T('保存并应用'), onClick: function () {
+						var apply = document.querySelector && document.querySelector('.cbi-page-actions .cbi-button-apply');
+						if (apply && apply.click)
+							apply.click();
+						else {
+							goto('set');
+							var acts = document.querySelector && document.querySelector('.cbi-page-actions');
+							if (acts && acts.scrollIntoView)
+								acts.scrollIntoView({ block: 'center' });
+						}
+					} }).node
+				])
+			]);
+
+			function syncSaveBar() {
+				saveBar.hidden = !hasUnsavedEdits();
+			}
+
 			var diagPane = CFI.panels.diag.mount({
-				check: actCheck, checkOne: actCheckOne, pool: actPool
+				check: actCheck, checkOne: actCheckOne, pool: actPool,
+				onDirtyChange: syncSaveBar
 			});
 			var logsPane = CFI.panels.logs.mount({
 				logs: logsRefresh,
 				copyLogs: actCopyLogs,
+				gotoDiag: function () { goto('diag'); },
 				logAuto: function () {
 					var live = !(store.get().logAuto && !store.get().logPaused);
 					store.patch({ logAuto: live, logPaused: !live });
@@ -646,6 +676,7 @@
 			});
 			var setPane = CFI.panels.set.mount({
 				dns: actDnsGuarded,
+				onDirtyChange: syncSaveBar,
 				getSources: function () {
 					var s = store.get().sources;
 					return s && s.state === 'ok' ? s.rows : [];
@@ -670,6 +701,7 @@
 			root.appendChild(panes.diag);
 			root.appendChild(panes.logs);
 			root.appendChild(panes.set);
+			root.appendChild(saveBar);
 
 			shell = {
 				root: root, flashHost: flashHost, tabs: tabs, panes: panes,

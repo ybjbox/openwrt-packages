@@ -55,8 +55,8 @@
 		var traceHost = el('div', { class: 'trace' });
 		var srcWarn = el('div', { class: 'src-warn', hidden: true });
 		var btnCheck = CFI.ui.Button({ kind: 'primary', icon: 'probe', label: CFI.T('检测全部源'), onClick: actions.check });
-		var btnPool = CFI.ui.Button({ kind: 'quiet', label: CFI.T('预览候选池'), onClick: actions.pool });
-		var btnAdd = CFI.ui.Button({ kind: 'link', label: CFI.T('+ 添加一行'), onClick: function () { addRow('', true); } });
+		var btnPool = CFI.ui.Button({ kind: 'quiet', icon: 'eye', label: CFI.T('预览候选池'), onClick: actions.pool });
+		var btnAdd = CFI.ui.Button({ kind: 'link', icon: 'add', label: CFI.T('添加一行'), onClick: function () { addRow('', true); } });
 		var officialHost = el('div', { class: 'src-official', hidden: true });
 		var srcHost = el('div', { class: 'srcedit' });
 		var srcNote = el('div', { class: 'src-note' });
@@ -140,6 +140,12 @@
 			var ips = Number(r.ips) || 0;
 			var pct = ips ? Math.round(100 * (Number(r.cf_in) || 0) / ips) : null;
 			var n = Number(code);
+			if (n === 404 || n === 410 || n === 0) {
+				return {
+					text: CFI.T('已失效（HTTP %s）').replace('%s', code) + ' · ' + F.num(ips) + ' IP',
+					tone: 'warn'
+				};
+			}
 			return {
 				text: 'HTTP ' + code + ' · ' + CFI.T('CF 官方段') + ' ' + (pct == null ? F.DASH : pct + '%') +
 					' · ' + F.num(ips) + ' IP',
@@ -211,6 +217,7 @@
 			});
 			row.node.className = 'srcrow' +
 				(src.busy === row.url ? ' busy' : '') +
+				(r.tone === 'warn' ? ' is-bad' : '') +
 				(row.url && idx < 0 ? ' dirty' : '');
 		}
 
@@ -233,6 +240,8 @@
 			src.rows.forEach(refreshRow);
 			refreshActions();
 			paintNote();
+			if (actions.onDirtyChange)
+				actions.onDirtyChange();
 		}
 
 		function syncHidden() {

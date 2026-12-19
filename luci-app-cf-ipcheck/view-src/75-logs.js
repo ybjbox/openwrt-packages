@@ -42,6 +42,15 @@
 			followBtn.update({ label: on ? CFI.T('跟随最新：开') : CFI.T('跟随最新：关') });
 			markToggle(followBtn, on, false, true);
 		} });
+		var diagBar = el('div', { class: 'log-diag-bar', hidden: true });
+		var issueBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('只看问题'), onClick: function () {
+			var next = bui.logFilter === 'warn' ? 'all' : 'warn';
+			bui.logFilter = next;
+			filterSel.value = next;
+			CFI.prefs.set(CFI.prefs.NS + 'logs.filter', next);
+			logView.setFilter(next);
+			markToggle(issueBtn, next === 'warn', true, true);
+		} });
 		var refreshBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('立即刷新'), onClick: actions.logs });
 		var copyBtn = CFI.ui.Button({ kind: 'link', label: CFI.T('复制全部'), onClick: actions.copyLogs });
 		var filterSel = el('select', { class: 'ctl small', 'aria-label': CFI.T('日志过滤') }, [
@@ -54,21 +63,24 @@
 			bui.logFilter = filterSel.value;
 			CFI.prefs.set(CFI.prefs.NS + 'logs.filter', bui.logFilter);
 			logView.setFilter(bui.logFilter);
+			markToggle(issueBtn, bui.logFilter === 'warn' || bui.logFilter === 'bad', true, true);
 		});
 
 		var initLive = CFI.prefs.get(CFI.prefs.NS + 'logs.auto', '1') !== '0' && !CFI.prefs.getBool(CFI.prefs.NS + 'logs.paused', false);
 		markToggle(autoBtn, initLive, !initLive, true);
 		markToggle(fullBtn, false, false, false);
 		markToggle(followBtn, CFI.prefs.getBool(CFI.prefs.NS + 'logs.follow', true), false, true);
+		markToggle(issueBtn, bui.logFilter === 'warn' || bui.logFilter === 'bad', true, true);
 
 		var body = el('article', { class: 'card cfp-logs' }, [
 			el('div', { class: 'card-h' }, [
 				el('h2', { text: CFI.T('日志') }),
 				el('span', { class: 'sub', text: CFI.T('引擎写的过程记录；出问题先看这里') })
 			]),
+			diagBar,
 			el('div', { class: 'log-bar' }, [
 				el('div', { class: 'log-group log-modes' }, [
-					autoBtn.node, fullBtn.node, followBtn.node
+					autoBtn.node, fullBtn.node, followBtn.node, issueBtn.node
 				]),
 				el('div', { class: 'log-group log-acts' }, [
 					refreshBtn.node, copyBtn.node, filterSel
@@ -77,6 +89,31 @@
 			pausedNote,
 			logView.node
 		]);
+
+		function paintDiagBar(state) {
+			CFI.dom.clear(diagBar);
+			var st = (state && state.status) || {};
+			var nb = Number(st.src_bad) || 0;
+			var lg = state && state.logs;
+			var hasWarnLine = !!(lg && lg.state === 'ok' && /警告|失败|404|异常|error|warn/i.test(String(lg.text || '')));
+			if (!nb && !hasWarnLine) {
+				diagBar.hidden = true;
+				return;
+			}
+			var msg = nb > 0
+				? CFI.T('检测到 %s 条社区源已失效或无结果').replace('%s', String(nb))
+				: CFI.T('日志里存在警告或异常记录，可点「只看问题」快速筛出');
+			var kids = [ el('span', { class: 'log-diag-t', text: msg }) ];
+			if (nb > 0 && actions.gotoDiag) {
+				kids.push(el('button', {
+					type: 'button', class: 'btn link log-diag-go',
+					text: CFI.T('去 IP 来源页处理 →'),
+					on: { click: actions.gotoDiag }
+				}));
+			}
+			diagBar.appendChild(el('div', { class: 'log-diag-in' }, kids));
+			diagBar.hidden = false;
+		}
 
 		function paintLogs(state) {
 			var lg = state.logs;
@@ -87,6 +124,7 @@
 			markToggle(fullBtn, !!state.logFull, false, false);
 			markToggle(followBtn, CFI.prefs.getBool(CFI.prefs.NS + 'logs.follow', true), false, true);
 			pausedNote.hidden = live;
+			paintDiagBar(state);
 			if (!lg) return;
 			if (lg.state === 'ok') {
 				logView.ingest(lg.text);
