@@ -533,7 +533,7 @@ hysteresis_pick() {
 				(reduce (.items[]? | select(okcode and (.below_gate // 0) != 1 and .ip != null)) as $it ({};
 					.[$it.ip] = { t: ($it.ttfb_ms // 0), b: ($it.speed_bps // 0) })))
 			else
-				(reduce (.dc_summary[]? | select($codes | index("," + (.dc // "") + ",")) | .items[]? | select(okcode and .ip != null)) as $it ({};
+				(reduce (.dc_summary[]? | . as $r | select($codes | index("," + ($r.dc // "") + ",")) | $r.items[]? | select(okcode and .ip != null)) as $it ({};
 					if ($bg[$it.ip] | not) then .[$it.ip] = { t: ($it.ttfb_ms // 0), b: ($it.speed_bps // 0) } else . end))
 			end) as $metrics |
 			($p[([$n, ($p | length)] | min) - 1]) as $ref_ip |
@@ -551,7 +551,7 @@ hysteresis_pick() {
 				([$kept[], ($p[] | select(. as $x | ($kept | index($x)) | not))] | .[:$n] | .[])
 			end
 		end
-	' "$_rf" 2>/dev/null) || _hp_out=''
+	' "$_hp_rf" 2>/dev/null) || _hp_out=''
 	if [ -n "$_hp_out" ]; then
 		printf '%s\n' "$_hp_out"
 	else
