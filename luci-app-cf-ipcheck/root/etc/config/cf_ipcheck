@@ -2,14 +2,17 @@ config global 'global'
 	# 总开关：关掉时 daemon 空转不测速
 	option enabled '0'
 
-	# 定时周期（小时）。仅当下面的 daily_times 留空时生效。
+	# 定时模式：interval = 按固定周期（小时），daily = 每天固定时刻。
+	# 老配置升级缺少该项时，若填了 daily_times 会自动按 daily 处理，否则按 interval。
+	option schedule_mode 'interval'
+
+	# 定时周期（小时）。仅在 schedule_mode='interval' 时生效。
 	option interval_hours '6'
 
-	# 每天固定测速时刻（可选，默认留空 = 只按上面的周期跑）。
+	# 每天固定测速时刻（仅在 schedule_mode='daily' 时生效）。
 	# 在设置页填写，逗号分隔的 24 小时制 HH:MM，例如 '02:00,08:00,14:00,20:00'；
-	# 最多 12 个、允许非整点。留空时行为与旧版完全一致；填了之后改完保存即生效，
-	# 不用重启服务。手动「立即测速」不会改变这些时刻；设备重启错过了也不补跑。
-	# 留空就是没启用；老配置升级上来没有这一项时，uci 读到的空值与这里是同义的。
+	# 最多 12 个、允许非整点。改完保存即生效，不用重启服务。
+	# 手动「立即测速」不会改变这些时刻；设备重启错过了也不补跑。
 	option daily_times ''
 
 	# 哨兵巡检：空闲期间每隔 sentinel_interval_min 分钟轻量探一下线上前 3 颗 IP（几 KB）。

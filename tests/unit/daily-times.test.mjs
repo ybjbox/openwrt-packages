@@ -2,9 +2,11 @@
  * 必须用同一组样例向量。这里从产物 settings.js 里把那几个纯函数原样取出来执行
  * （只取函数体，不跑整张视图），与引擎 selftest 的三条跨天用例一一对应。 */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,4 +90,103 @@ test('r196 静态契约：字段、预览挂载、状态文案、引擎守门都
 		'schedule_due 不许用命令替换调用：子 shell 会丢掉 DUE_EPOCH');
 	assert.ok(/sleep 60\s*\n\s*schedule_disarm/.test(engine),
 		'关总开关时要 disarm，重新打开才不会拿过期触发点立刻起轮');
+});
+
+test('schedule_mode 表单互斥联动：切模式隐藏另一项，老配置自动推断', () => {
+	const opts = new Map();
+	function makeOpt(name) {
+		const o = {
+			name, deps: [],
+			depends(a, b) { this.deps.push(arguments.length === 1 ? a : { [a]: b }); },
+			value() {}
+		};
+		opts.set(name, o);
+		return o;
+	}
+	const sec = { option: (t, name) => makeOpt(name), getOption: (n) => opts.get(n) };
+	const map = { section: () => sec };
+	const uciStore = {};
+	const fakeCfi = {
+		T: (s) => s,
+		dom: { el: () => ({}) },
+		panels: {},
+		store: {},
+		fmt: { DASH: '—' },
+		sem: {},
+		prefs: { NS: 'cfi.', get: () => '', set: () => {} }
+	};
+	const schema = fs.readFileSync(path.join(root, 'luci-app-cf-ipcheck/view-src/55-form-schema.js'), 'utf8');
+	const fn = new Function('CFI', 'form', '_', 'T', 'uci', schema);
+	fn(fakeCfi, {
+		Map: function () { return map; },
+		TypedSection: function () {},
+		Flag: function () {},
+		Value: function () {},
+		ListValue: function () {},
+		DynamicList: function () {},
+		TextValue: function () {}
+	}, (s) => s, (s) => s, { get: (c, s, k) => uciStore[k] || '' });
+
+	fakeCfi.form.create();
+	const sm = opts.get('schedule_mode');
+	const iv = opts.get('interval_hours');
+	const dt = opts.get('daily_times');
+	assert.equal(sm.default, 'interval');
+	assert.equal(sm.rmempty, false, '必须设 rmempty=false，否则切回 interval 会被旧 daily_times 覆盖');
+	assert.deepEqual(sm.deps, [{ enabled: '1' }]);
+	assert.deepEqual(iv.deps, [{ enabled: '1', schedule_mode: 'interval' }]);
+	assert.deepEqual(dt.deps, [{ enabled: '1', schedule_mode: 'daily' }]);
+
+	assert.equal(sm.cfgvalue('global'), 'interval', '空配置默认 interval');
+	uciStore.daily_times = '02:00,20:00';
+	assert.equal(sm.cfgvalue('global'), 'daily', '缺 schedule_mode 但已有 daily_times 时自动推断 daily');
+	uciStore.schedule_mode = 'interval';
+	assert.equal(sm.cfgvalue('global'), 'interval', '显式 interval 优先于残留 daily_times');
+});
+
+test('schedule_mode 引擎行为（POSIX sh）：模式隔离与老配置自动推断', () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cfip-sched-'));
+	try {
+		const runDir = path.join(tmp, 'run');
+		const etcDir = path.join(tmp, 'etc');
+		fs.mkdirSync(runDir, { recursive: true });
+		fs.mkdirSync(etcDir, { recursive: true });
+		const lib = path.join(root, 'luci-app-cf-ipcheck/root/usr/libexec/cf-ipcheck/lib.sh');
+		const toSh = (p) => p.replace(/\\/g, '/');
+		const baseEnv = {
+			...process.env,
+			PATH: process.platform === 'win32'
+				? 'C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;' + (process.env.PATH || '')
+				: process.env.PATH,
+			CFIP_RUN_DIR: toSh(runDir),
+			CFIP_ETC_DIR: toSh(etcDir),
+			CFIP_LIB: toSh(lib),
+			CFIP_UCI: '/bin/false'
+		};
+		const diag = (extra) => JSON.parse(execFileSync('sh', [toSh(ENGINE), 'diag'], {
+			encoding: 'utf8', env: { ...baseEnv, ...extra }
+		}));
+
+		const d1 = diag({ CFIP_SCHEDULE_MODE: 'interval', CFIP_DAILY_TIMES: '02:00,20:00' });
+		assert.equal(d1.schedule_mode, 'interval');
+		assert.equal(d1.daily_times, '', 'interval 模式必须忽略残留 daily_times');
+
+		const d2 = diag({ CFIP_SCHEDULE_MODE: 'daily', CFIP_DAILY_TIMES: '20:00,2:00' });
+		assert.equal(d2.schedule_mode, 'daily');
+		assert.equal(d2.daily_times, '02:00,20:00', 'daily 模式应规范化时刻');
+
+		const d3 = diag({ CFIP_SCHEDULE_MODE: '', CFIP_DAILY_TIMES: '08:00,20:00' });
+		assert.equal(d3.schedule_mode, 'daily', '老配置无 schedule_mode 且有时刻应推断为 daily');
+		assert.equal(d3.daily_times, '08:00,20:00');
+
+		const d4 = diag({ CFIP_SCHEDULE_MODE: '', CFIP_DAILY_TIMES: '' });
+		assert.equal(d4.schedule_mode, 'interval', '老配置全空应推断为 interval');
+		assert.equal(d4.daily_times, '');
+
+		const d5 = diag({ CFIP_SCHEDULE_MODE: 'daily', CFIP_DAILY_TIMES: '' });
+		assert.equal(d5.schedule_mode, 'daily');
+		assert.equal(d5.daily_times, '', 'daily 模式留空时应安全退回周期运行');
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
 });

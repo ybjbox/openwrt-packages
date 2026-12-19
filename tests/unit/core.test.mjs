@@ -28,8 +28,11 @@ function load() {
 		addEventListener: () => {},
 		removeEventListener: () => {}
 	};
-	const node = () => ({
-		appendChild() {}, setAttribute() {}, removeChild() {}, addEventListener() {},
+	const node = (tag) => ({
+		tagName: tag ? String(tag).toUpperCase() : '',
+		appendChild(c) { this.childNodes.push(c); },
+		setAttribute(k, v) { if (k === 'class') this.className = String(v); },
+		removeChild() {}, addEventListener() {},
 		style: {}, childNodes: [], firstChild: null, className: '', textContent: ''
 	});
 	const formStub = {
@@ -59,7 +62,7 @@ function load() {
 	const fn = new Function('form', 'rpc', 'ui', 'poll', 'view', 'E', '_', 'L',
 		'window', 'document', 'setTimeout', 'clearTimeout', 'navigator', src);
 	fn(formStub, rpcStub, {}, pollStub, viewStub, node, (s) => s, {},
-		windowStub, { head: null, createElement: node, createElementNS: node },
+		windowStub, { head: null, createElement: node, createElementNS: node, createTextNode: (t) => ({ textContent: String(t) }) },
 		setTimeout, clearTimeout, {});
 	const api = windowStub.__cfi__;
 	api.__opts = formOpts;
@@ -263,11 +266,12 @@ test('store：run 指纹覆盖进度与机房', () => {
 	assert.notEqual(k3, k4, '机房分布变了必须重画');
 });
 
-test('字段表：40 个字段 + 高级分组，短句与分组双向可查', () => {
+test('字段表：41 个字段 + 高级分组，短句与分组双向可查', () => {
 	const groups = CFI.form.OPTIONS;
 	let n = 0;
 	Object.keys(groups).forEach((g) => { n += groups[g].length; });
-	assert.equal(n, 40); // r196 起 basic 多 daily_times；r227 多 speed_domain/path；新加网段记忆/哨兵/防抖 4 项
+	assert.equal(n, 41); // basic 含 schedule_mode；probeAdv 含网段记忆/哨兵/防抖 4 项
+	assert.ok(groups.basic.indexOf('schedule_mode') >= 0);
 	assert.ok(groups.basic.indexOf('daily_times') >= 0);
 	assert.equal(groups.probe.length, 10);
 	assert.equal(groups.probeAdv.length, 18);
@@ -302,5 +306,36 @@ test('r229 默认值同时给浅灰提示：有 default 的字段必有 placehol
 	assert.deepEqual(bad.map((o) => o.name), [], 'placeholder 与 default 必须一致');
 
 	const withDef = [...uniq.values()].filter((o) => o.default !== undefined && o.default !== '');
-	assert.equal(withDef.length, 28); // 29 处 dflt() 里 daily_times 是空默认
+	assert.equal(withDef.length, 29); // 30 处 dflt() 里 daily_times 是空默认
+});
+
+test('httpCode：把数字状态码翻译成大白话中文描述', () => {
+	assert.deepEqual(CFI.sem.httpCode(200), { text: '正常', tone: 'ok', detail: '正常（HTTP 200）' });
+	assert.equal(CFI.sem.httpCode(301).text, '跳转正常');
+	assert.equal(CFI.sem.httpCode(301).tone, 'ok');
+	assert.equal(CFI.sem.httpCode(403).text, '被拦截');
+	assert.equal(CFI.sem.httpCode(403).tone, 'warn');
+	assert.equal(CFI.sem.httpCode(404).text, '不存在');
+	assert.equal(CFI.sem.httpCode(429).text, '被限流');
+	assert.equal(CFI.sem.httpCode(502).text, '服务异常');
+	assert.equal(CFI.sem.httpCode(502).tone, 'bad');
+	assert.equal(CFI.sem.httpCode(null).text, '—');
+});
+
+test('ipNode：IPv4 拆成四段等宽节点，复制文本无补零无空格', () => {
+	const n = CFI.dom.ipNode('172.64.229.6');
+	assert.equal(n.className, 'ip-v4');
+	assert.equal(n.childNodes.length, 7);
+	const octs = n.childNodes.filter((c) => c.className === 'ip-o').map((c) => c.textContent);
+	const dots = n.childNodes.filter((c) => c.className === 'ip-d').map((c) => c.textContent);
+	assert.deepEqual(octs, ['172', '64', '229', '6']);
+	assert.deepEqual(dots, ['.', '.', '.']);
+	assert.equal(n.childNodes.map((c) => c.textContent).join(''), '172.64.229.6');
+
+	const fb = CFI.dom.ipNode('—');
+	assert.equal(fb.className, '');
+	assert.equal(fb.textContent, '—');
+
+	const css = fs.readFileSync(path.join(root, 'luci-app-cf-ipcheck/view-src/style/00-app.css'), 'utf8');
+	assert.match(css, /\.cfp \.ip-v4\s*\{[\s\S]*?grid-template-columns:\s*3ch auto 3ch auto 3ch auto 3ch;/);
 });

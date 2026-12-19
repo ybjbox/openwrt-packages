@@ -18,8 +18,12 @@
 
 	/* CBI 的 depends 只在真实表单里有；单测的 form 桩没有这个方法。 */
 	function dep(o, field, value) {
-		if (o && typeof o.depends === 'function')
-			o.depends(field, value);
+		if (o && typeof o.depends === 'function') {
+			if (arguments.length === 2)
+				o.depends(field);
+			else
+				o.depends(field, value);
+		}
 	}
 
 	/* 默认值（r229）：uci 里没写这一项时输入框是空的，用户看不出"留空会用什么值" ——
@@ -251,7 +255,7 @@
 			var secs = parseDailyTimes(raw);
 			var txt, k, d, list, nx;
 			if (!raw.replace(/[,;\s]+/g, '')) {
-				txt = CFI.T('留空：按每 %s 小时循环（旧行为）')
+				txt = CFI.T('请填写每天测速时刻（如 02:00,08:00,14:00,20:00），留空将自动退回按每 %s 小时循环')
 					.format(ivInput && ivInput.value ? ivInput.value : '6');
 			} else if (!secs || !secs.length) {
 				txt = CFI.T('时刻格式不对：请用逗号分隔的 24 小时制 HH:MM，最多 12 个');
@@ -285,7 +289,7 @@ var GROUPS = [
 ];
 
 var GROUP_OPTIONS = {
-	basic: [ 'enabled', 'interval_hours', 'daily_times', 'probe_domains' ],
+	basic: [ 'enabled', 'schedule_mode', 'interval_hours', 'daily_times', 'probe_domains' ],
 	sources: [ 'community_sources' ],
 	probe: [ 'ttfb_limit', 'total_limit', 'keep_count', 'probe_metric',
 	         'dc_pick', 'speed_gate', 'speed_abs_min',
@@ -300,7 +304,7 @@ var GROUP_OPTIONS = {
 	gist: [ 'upload_gist', 'gist_id', 'gist_token' ]
 };
 
-	/* 40 个字段全在这一张 Map 里（含 community_sources）。
+	/* 41 个字段全在这一张 Map 里（含 community_sources）。
 	 * 全页只有一张 CBI Map：两张 Map 会各自刷一次共享的 uci 变更，
 	 * 清空一个文本字段时第二次 delete 会 404 并中断整批应用（r136 实测）。 */
 	function create() {
@@ -320,23 +324,61 @@ var GROUP_OPTIONS = {
 
 o = field(s, 'basic', form.Flag, 'enabled',
 	_('启用定时实测'), _('关掉后不再自动测。'),
-	_('关闭后不再自动开始新一轮，也不会产生测速流量。打开后按「定时周期」或「每天测速时刻」自动跑（填了时刻就按时刻，留空才按周期）；按周期时从上一轮开始的时刻算起，不是从它结束算起 —— 所以刚打开时若距上一轮还不满一个周期，不会立刻重跑；想马上测就点「立即测速」。改完保存即生效，不用重启服务。'));
+	_('关闭后不再自动开始新一轮，也不会产生测速流量。打开后可选择「按固定周期（小时）」或「每天固定时刻」自动跑；按周期时从上一轮开始的时刻算起，不是从它结束算起 —— 所以刚打开时若距上一轮还不满一个周期，不会立刻重跑；想马上测就点「立即测速」。改完保存即生效，不用重启服务。'));
 		o.rmempty = false;
+
+o = field(s, 'basic', form.ListValue, 'schedule_mode',
+	_('定时模式'), _('二选一：按固定小时周期循环，或按每天指定时刻运行。'),
+	_('选择「按固定周期」时，每隔指定小时数自动运行一轮；选择「每天固定时刻」时，只在每天指定的几个时间点运行。切换模式时只显示当前模式对应的设置项，原来填过的另一项内容不会丢失，随时可以切回。'));
+		dep(o, 'enabled', '1');
+		dflt(o, 'interval');
+		o.rmempty = false;
+		o.value('interval', _('按固定周期（小时）'));
+		o.value('daily', _('每天固定时刻'));
+		o.cfgvalue = function (section_id) {
+			var v = '';
+			try {
+				v = (this.super ? this.super('cfgvalue', [ section_id ]) : '') || '';
+			} catch (e) { v = ''; }
+			if (v === 'interval' || v === 'daily')
+				return v;
+			if (typeof uci !== 'undefined' && uci.get) {
+				try {
+					var sv = uci.get('cf_ipcheck', section_id, 'schedule_mode') || '';
+					if (sv === 'interval' || sv === 'daily')
+						return sv;
+					var dt = String(uci.get('cf_ipcheck', section_id, 'daily_times') || '').replace(/[,;\s]+/g, '');
+					if (dt)
+						return 'daily';
+				} catch (e2) {}
+			}
+			return 'interval';
+		};
 
 o = field(s, 'basic', form.Value, 'interval_hours',
 	_('定时周期（小时）'), _('两轮之间的间隔，单位小时。'),
-	_('仅当下面「每天测速时刻」留空时生效。可填 1~168 小时，从上一轮开始的时刻算，一轮跑多久都不会把下一轮越推越远。周期越短结果越新，但每轮都要重新下载地址清单并逐个测试，流量和 CPU 占用都会上升；软路由上 6 小时是个折中。手动点「立即测速」也会把下一轮顺延一个周期；按每天时刻跑时这一项不参与。'));
+	_('在「定时模式」选择按固定周期时生效。可填 1~168 小时，从上一轮开始的时刻算，一轮跑多久都不会把下一轮越推越远。周期越短结果越新，但每轮都要重新下载地址清单并逐个测试，流量和 CPU 占用都会上升；软路由上 6 小时是个折中。手动点「立即测速」也会把下一轮顺延一个周期。'));
+		dep(o, { enabled: '1', schedule_mode: 'interval' });
 		o.datatype = 'and(uinteger,min(1),max(168))';
 		dflt(o, '6');
 
 o = field(s, 'basic', form.Value, 'daily_times',
-	_('每天测速时刻'), _('留空则按上面的周期跑。'),
-	_('填你希望每天自动测速的时刻，逗号分隔的 24 小时制 HH:MM，例如 02:00,08:00,14:00,20:00；最多 12 个，可以填非整点（如 07:35）。留空时行为与旧版完全一致，只按上面的周期循环；一旦填了，就完全按这些时刻跑，周期不再参与。改完点「保存并应用」一分钟内生效，不用重启服务。设备关机或重启错过了某个时刻不补跑，直接等下一个；手动点「立即测速」也不会改变这些时刻。每轮要重新下载地址清单并逐个测试，按默认设置约 180MB（粗测 20 个 4MB + 精测 3 个各 10MB 测 3 遍），填得越密流量和 CPU 占用越高。'));
+	_('每天测速时刻'), _('逗号分隔的 24 小时制 HH:MM，最多 12 个。'),
+	_('在「定时模式」选择每天固定时刻时生效。填你希望每天自动测速的时刻，例如 02:00,08:00,14:00,20:00；最多 12 个，可以填非整点（如 07:35）。改完点「保存并应用」一分钟内生效，不用重启服务。设备关机或重启错过了某个时刻不补跑，直接等下一个；手动点「立即测速」也不会改变这些时刻。每轮要重新下载地址清单并逐个测试，按默认设置约 180MB（粗测 20 个 4MB + 精测 3 个各 10MB 测 3 遍），填得越密流量和 CPU 占用越高。'));
+		dep(o, { enabled: '1', schedule_mode: 'daily' });
 		dflt(o, '');
 		o.validate = function (section_id, value) {
+			var mode = '';
+			if (this.section && typeof this.section.getOption === 'function') {
+				var mo = this.section.getOption('schedule_mode');
+				if (mo && typeof mo.formvalue === 'function')
+					mode = String(mo.formvalue(section_id) || '');
+			}
+			if (mode === 'interval')
+				return true;
 			var v = String(value || '');
 			if (!v.replace(/[,;\s]+/g, ''))
-				return true;
+				return _('请至少填写一个每天测速时刻（如 02:00,08:00,14:00,20:00）');
 			var secs = parseDailyTimes(v);
 			return secs ? true
 				: _('请填 24 小时制的 HH:MM，逗号分隔，最多 12 个（如 02:00,08:00,14:00,20:00）');

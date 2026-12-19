@@ -19,7 +19,7 @@
 			{ key: 'rk', h: '#', cls: 'r' },
 			{ key: 'ip', h: 'IP', cls: 'l' },
 			{ key: 'colo', h: '机房', cls: 'l c-colo', sortable: true },
-			{ key: 'code', h: 'HTTP', cls: 'r' },
+			{ key: 'code', h: '状态', cls: 'r' },
 			{ key: 'ttfb', h: st.probe_metric === 'tcp' ? 'TCP' : '首字节', cls: 'r c-ttfb', sortable: true },
 			{ key: 'spd', h: st.speed_unit === 'mib' ? 'MiB/s' : 'MB/s', cls: 'r c-spd', sortable: true },
 			{ key: 'q', h: '质量', cls: 'l c-q', tip: QUALITY_NOTE }
@@ -305,18 +305,33 @@
 		return null;
 	}
 
+	function httpInfo(code) {
+		if (CFI.sem && typeof CFI.sem.httpCode === 'function')
+			return CFI.sem.httpCode(code);
+		var ok = code != null && code >= 200 && code < 400;
+		return {
+			text: code != null ? String(code) : F.DASH,
+			tone: code == null ? '' : (ok ? 'ok' : 'warn'),
+			detail: code != null ? ('HTTP ' + String(code)) : F.DASH
+		};
+	}
+
 	function cellOf(it, i, c, st) {
 		if (c.key === 'rk')
 			return el('span', { class: 'rk n', text: String(i + 1) });
 		if (c.key === 'ip') {
-			var ipKids = [ el('span', { text: it.ip || '?' }) ];
+			var ipKids = [ it.ip ? ((CFI.dom && CFI.dom.ipNode) ? CFI.dom.ipNode(it.ip) : el('span', { text: it.ip })) : el('span', { text: '?' }) ];
 			if (it.ip && String(it.ip) === leadIp(st))
 				ipKids.push(el('span', { class: 'lead', text: CFI.T('首选') }));
 			return el('span', { class: 'ip mono' }, ipKids);
 		}
 			if (c.key === 'code') {
-				var ok = it.code != null && it.code >= 200 && it.code < 300;
-				return el('span', { class: (ok ? 'ok' : 'warn') + ' n', text: it.code != null ? String(it.code) : F.DASH });
+				var hi = httpInfo(it.code);
+				var cls = hi.tone ? (hi.tone + ' n') : 'n';
+				var attrs = { class: cls, text: hi.text };
+				if (hi.detail && hi.detail !== hi.text)
+					attrs.title = hi.detail;
+				return el('span', attrs);
 			}
 			if (c.key === 'colo') {
 				var colo = it.colo ? String(it.colo) : '';
@@ -491,7 +506,7 @@
 				spreadTxt = CFI.T('精测 %s 遍').format(smp);
 			var rows = [
 				[ CFI.T('引擎名次'), rankOf(it.ip) ? String(rankOf(it.ip)) : F.DASH ],
-				[ CFI.T('HTTP'), it.code != null ? String(it.code) : F.DASH ],
+				[ CFI.T('访问状态'), httpInfo(it.code).detail ],
 				[ CFI.T('TCP 建连'), F.ms(it.connect_ms) + ' ms' ],
 				[ CFI.T('TLS'), F.ms(it.tls_ms) + ' ms' ],
 				[ CFI.T('首字节耗时'), F.ms(it.ttfb_ms) + ' ms' ],

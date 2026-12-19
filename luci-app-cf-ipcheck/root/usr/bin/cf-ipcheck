@@ -150,6 +150,7 @@ C_SPDIV=${C_SPDIV:-1000000}
 C_SUBNET_MEM=${C_SUBNET_MEM:-1}
 C_SENTINEL=${C_SENTINEL:-1}
 C_SENTINEL_MIN=${C_SENTINEL_MIN:-10}
+C_SCHED_MODE=${C_SCHED_MODE:-interval}
 # 配置告警的缓冲（r89）。load_config 会被只读子命令反复调用：页面每 3 秒问一次
 # status、每次打开页面都会走 show/pool，而它里面的「配置值不合法，按 X 处理」
 # 这类提示原来是无条件 log 的 —— 页面开着不动，一天就能追加十几条同文，把真正
@@ -667,17 +668,43 @@ load_config() {
 	C_TOKEN=$(cfg token_file '/etc/cf-ipcheck.token')
 	C_GISTTOK=$(cfg gist_token '')
 	C_INTERVAL=$(cfg_range interval_hours 6 1 168)
-	# r196：每天固定时刻。留空 = 旧的「每 interval_hours 小时」；填了就完全按时刻表
-	# 走，interval_hours 不再参与守门（但仍随 status 给页面显示）。
-	# 整条非法就退回旧周期，而不是丢掉坏项：只丢坏项会变成「看着配了 4 个、实际
-	# 跑 2 个」，静默少跑比报错更难查；每轮约 180MB，宁可回到熟悉的周期并写告警。
+	# r196 + schedule_mode：显式二选一（interval=按周期 / daily=每天固定时刻）。
+	# 缺 schedule_mode 的老配置按 daily_times 是否非空自动推断，保证升级无感。
+	# 选 interval 时直接忽略残留的 daily_times，方便来回切换不丢已填时刻。
+	# 选 daily 但为空或格式不合法时，整条退回按周期运行并记告警，绝不停摆。
 	_daily_raw=$(cfg daily_times '')
-	C_DAILY=$(daily_times_norm "$_daily_raw")
-	if [ "$C_DAILY" = BAD ]; then
-		cfg_warn "每天测速时刻 daily_times 格式不合法（<$(printf '%s' "$_daily_raw" | cut -c1-48)>），退回按周期 $C_INTERVAL 小时"
-		C_DAILY=''
-	elif [ -n "$_daily_raw" ] && [ -z "$C_DAILY" ]; then
-		cfg_warn "每天测速时刻 daily_times 没有可用时刻，退回按周期 $C_INTERVAL 小时"
+	_daily_compact=$(printf '%s' "$_daily_raw" | tr -d ',; \t')
+	_mode_raw=$(cfg schedule_mode '' | tr 'A-Z' 'a-z')
+	case "$_mode_raw" in
+		interval|daily)
+			C_SCHED_MODE=$_mode_raw
+			;;
+		'')
+			if [ -n "$_daily_compact" ]; then
+				C_SCHED_MODE=daily
+			else
+				C_SCHED_MODE=interval
+			fi
+			;;
+		*)
+			if [ -n "$_daily_compact" ]; then
+				C_SCHED_MODE=daily
+			else
+				C_SCHED_MODE=interval
+			fi
+			cfg_warn "定时模式 schedule_mode 只认 interval 或 daily（现在是「$_mode_raw」），按已有配置自动推断为 $C_SCHED_MODE"
+			;;
+	esac
+	if [ "$C_SCHED_MODE" = daily ]; then
+		C_DAILY=$(daily_times_norm "$_daily_raw")
+		if [ "$C_DAILY" = BAD ]; then
+			cfg_warn "每天测速时刻 daily_times 格式不合法（<$(printf '%s' "$_daily_raw" | cut -c1-48)>），退回按周期 $C_INTERVAL 小时"
+			C_DAILY=''
+		elif [ -z "$C_DAILY" ]; then
+			cfg_warn "定时模式设为每天固定时刻，但 daily_times 为空，退回按周期 $C_INTERVAL 小时"
+			C_DAILY=''
+		fi
+	else
 		C_DAILY=''
 	fi
 	C_UPLOAD=$(cfg upload_gist 0)
@@ -4552,7 +4579,7 @@ do_diag() {
 	_st_state=''
 	[ -s "$SENTINEL_STATE" ] && _st_state=$(head -n 1 "$SENTINEL_STATE" 2>/dev/null | tr '\t' ' ')
 	_keep_pct=$(cfg_range dns_keep_pct 15 0 50)
-	printf '{"has_uci":%s,"uci":"%s","su":"%s","curl":"%s","jq":"%s","devnull_is_chardev":%s,"null_dev":"%s","sink_writable":%s,"run_dir_mode":"%s","sources":%s,"domains":"%s","port":"%s","budget":"%s","official":"%s","reuse":"%s","colo":"%s","colo_domain":"%s","canary":"%s","probe_user":"%s","speed":"%s","speed_count":"%s","speed_bytes":"%s","speed_domain":"%s","interval":"%s","daily_times":"%s","upload":"%s","logkb":"%s","log_bytes":"%s","run_dir":"%s","etc_dir":"%s","uci_show":"%s","uci_get_probe_port":"%s","uci_get_rc":%s,"uci_list_raw":"%s","dns_sync":%s,"apply_dns":"%s","apply_dns_ok":%s,"dns_targets_set":%s,"dns_targets":"%s","dns_last_rc":%s,"dns_last_at":"%s","dns_last_msg":"%s","subnet_memory":%s,"subnet_mem_count":%s,"sentinel_enabled":%s,"sentinel_interval_min":%s,"sentinel_state":"%s","dns_keep_pct":%s}\n' \
+	printf '{"has_uci":%s,"uci":"%s","su":"%s","curl":"%s","jq":"%s","devnull_is_chardev":%s,"null_dev":"%s","sink_writable":%s,"run_dir_mode":"%s","sources":%s,"domains":"%s","port":"%s","budget":"%s","official":"%s","reuse":"%s","colo":"%s","colo_domain":"%s","canary":"%s","probe_user":"%s","speed":"%s","speed_count":"%s","speed_bytes":"%s","speed_domain":"%s","schedule_mode":"%s","interval":"%s","daily_times":"%s","upload":"%s","logkb":"%s","log_bytes":"%s","run_dir":"%s","etc_dir":"%s","uci_show":"%s","uci_get_probe_port":"%s","uci_get_rc":%s,"uci_list_raw":"%s","dns_sync":%s,"apply_dns":"%s","apply_dns_ok":%s,"dns_targets_set":%s,"dns_targets":"%s","dns_last_rc":%s,"dns_last_at":"%s","dns_last_msg":"%s","subnet_memory":%s,"subnet_mem_count":%s,"sentinel_enabled":%s,"sentinel_interval_min":%s,"sentinel_state":"%s","dns_keep_pct":%s}\n' \
 		"$HAS_UCI" "$(json_str "${UCI_BIN:-}")" "$(json_str "${SU_BIN:-}")" \
 		"$(json_str "${CURL_BIN:-}")" "$(json_str "${JQ_BIN:-}")" \
 		"$([ -c /dev/null ] && printf 1 || printf 0)" "$(json_str "$NULL_DEV")" \
@@ -4562,7 +4589,7 @@ do_diag() {
 		"$(json_str "$C_BUDGET")" "$(json_str "$C_OFFICIAL")" "$(json_str "$C_REUSE")" \
 		"$(json_str "$C_COLOR")" "$(json_str "$C_COLODOMAIN")" "$(json_str "$C_CANARY")" \
 		"$(json_str "${C_PUSER:-root}")" "$(json_str "$C_SPEED")" "$(json_str "$C_SPEEDN")" \
-		"$(json_str "$C_SPEEDKB")" "$(json_str "$C_SPEEDDOM")" "$(json_str "$C_INTERVAL")" \
+		"$(json_str "$C_SPEEDKB")" "$(json_str "$C_SPEEDDOM")" "$(json_str "${C_SCHED_MODE:-interval}")" "$(json_str "$C_INTERVAL")" \
 		"$(json_str "${C_DAILY:-}")" \
 		"$(json_str "$C_UPLOAD")" "$(json_str "$C_LOGKB")" \
 		"$(json_str "${LOGSZ:-0}")" \

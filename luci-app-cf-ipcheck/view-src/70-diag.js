@@ -447,8 +447,14 @@
 			if (!p) return;
 			if (p.state === 'ok') {
 				var ips = p.ips || [];
-				poolHost.appendChild(el('p', { class: 'note' },
-					CFI.T('候选池 %s 个 IP，前 12 个：').format(String(ips.length)) + ' ' + ips.slice(0, 12).join(' ')));
+				var preview = ips.slice(0, 12);
+				var chips = preview.map(function (ip) {
+					return (CFI.dom && CFI.dom.ipNode) ? CFI.dom.ipNode(ip) : el('span', { class: 'mono', text: ip });
+				});
+				poolHost.appendChild(el('div', { class: 'note' }, [
+					el('span', { text: CFI.T('候选池 %s 个 IP，前 %s 个：').format(String(ips.length), String(preview.length)) }),
+					el('div', { class: 'pool-ips' }, chips)
+				]));
 			} else if (p.state === 'hung') {
 				poolHost.appendChild(CFI.ui.Msg({
 					tone: 'warn',

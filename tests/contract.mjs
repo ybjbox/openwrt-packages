@@ -81,10 +81,10 @@ ok('吞吐废弃键不进视图', !/speed_mbps|speed_mibs/.test(view));
 
 /* ---- uci：默认配置 ↔ 引擎读取 ↔ 视图字段 ------------------------------ */
 const confKeys = [...conf.matchAll(/^\toption\s+([a-z_]+)/gm)].map((m) => m[1]);
-ok('默认配置 60 个 option', confKeys.length === 60, String(confKeys.length));
+ok('默认配置 61 个 option', confKeys.length === 61, String(confKeys.length));
 const fields = [...view.matchAll(/field\([a-z]+, '[A-Za-z]+', form\.[A-Za-z]+, '([a-z_]+)'/g)]
 	.map((m) => m[1]);
-ok('视图 field() 声明 40 个字段', fields.length === 40, String(fields.length));
+ok('视图 field() 声明 41 个字段', fields.length === 41, String(fields.length));
 for (const k of fields)
 	ok('字段 ' + k + ' 在默认配置里', confKeys.includes(k) || conf.indexOf('	list ' + k + ' ') >= 0);
 ok('隐藏兼容键保留但不在界面', confKeys.includes('dns_record') && confKeys.includes('dns_proxied') &&
@@ -111,7 +111,7 @@ ok('usable 只数会进清单的行（补足行与 4xx 都另计，r233）',
 const bareDef = (view.match(/o\.default = '/g) || []).length;
 ok('默认值统一走 dflt()，不留裸 o.default 赋值', bareDef === 0, String(bareDef));
 const dfltN = (view.match(/dflt\(o, '/g) || []).length;
-ok('dflt() 覆盖 29 个字段', dfltN === 29, String(dfltN));
+ok('dflt() 覆盖 30 个字段', dfltN === 30, String(dfltN));
 const phN = (view.match(/o\.placeholder/g) || []).length;
 ok('placeholder 只在 dflt() 里挂（无第二处出处）', phN === 1, String(phN));
 

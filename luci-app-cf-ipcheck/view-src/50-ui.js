@@ -442,7 +442,9 @@
 				return err;
 			var parts = [];
 			if (d.code != null)
-				parts.push('HTTP ' + String(d.code));
+				parts.push((CFI.sem && typeof CFI.sem.httpCode === 'function')
+					? CFI.sem.httpCode(d.code).detail
+					: ('HTTP ' + String(d.code)));
 			if (d.ttfb_ms != null)
 				parts.push('首字节 ' + CFI.fmt.ms(d.ttfb_ms) + ' ms');
 			if (mode === 'speed') {
@@ -493,7 +495,11 @@
 			var tier = r.empty ? '' : medTier(r.ttfb_med);
 			n.med.className = 'r mono' + (tier ? ' ' + tier : '');
 			n.best.className = 'mono dim';
-			n.best.textContent = r.best_ip ? String(r.best_ip) : CFI.fmt.DASH;
+			CFI.dom.clear(n.best);
+			if (r.best_ip)
+				n.best.appendChild((CFI.dom && CFI.dom.ipNode) ? CFI.dom.ipNode(r.best_ip) : el('span', { text: String(r.best_ip) }));
+			else
+				n.best.textContent = CFI.fmt.DASH;
 			n.d.className = 'dc' + (r.empty ? ' dim' : '');
 		}
 
@@ -577,7 +583,7 @@
 			});
 			var res = el('span', { class: 'dcres mono', hidden: true });
 			var row = el('div', { class: 'dcitem' }, [
-				span('mono', ip || CFI.fmt.DASH),
+				(ip && CFI.dom && CFI.dom.ipNode) ? CFI.dom.ipNode(ip) : span('mono', ip || CFI.fmt.DASH),
 				span('r mono', CFI.fmt.ms(x.ttfb_ms)),
 				span('r mono', fmtSpeed(x.speed_bps)),
 				el('span', { class: 'dcacts' }, [ db.node, sb.node ]),

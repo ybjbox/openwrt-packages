@@ -96,6 +96,24 @@
 		return s;
 	}
 
+	/* IPv4 四段等宽渲染：DOM 里保留原始数字（无补零、无空格，复制干净），
+	 * 视觉对齐由 CSS 的 .ip-v4（每段 3ch 固定列宽）负责。 */
+	function ipNode(ip) {
+		var s = ip == null ? '' : String(ip).replace(/^\s+|\s+$/g, '');
+		var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+		if (!m)
+			return el('span', { text: s || DASH });
+		return el('span', { class: 'ip-v4' }, [
+			el('span', { class: 'ip-o', text: m[1] }),
+			el('span', { class: 'ip-d', text: '.' }),
+			el('span', { class: 'ip-o', text: m[2] }),
+			el('span', { class: 'ip-d', text: '.' }),
+			el('span', { class: 'ip-o', text: m[3] }),
+			el('span', { class: 'ip-d', text: '.' }),
+			el('span', { class: 'ip-o', text: m[4] })
+		]);
+	}
+
 	/* ---- 格式化 -------------------------------------------------------- */
 	var DASH = '\u2014';
 
@@ -265,12 +283,33 @@
 		}
 	}
 
-	CFI.dom = { el: el, append: append, clear: clear, icon: icon };
+	function httpCode(code) {
+		var n = Number(code);
+		if (code == null || code === '' || !isFinite(n) || n <= 0)
+			return { text: DASH, tone: '', detail: DASH };
+		if (n >= 200 && n < 300)
+			return { text: T('正常'), tone: 'ok', detail: T('正常（HTTP %s）').replace('%s', String(n)) };
+		if (n >= 300 && n < 400)
+			return { text: T('跳转正常'), tone: 'ok', detail: T('跳转正常（HTTP %s）').replace('%s', String(n)) };
+		if (n === 403)
+			return { text: T('被拦截'), tone: 'warn', detail: T('被拦截（HTTP 403）') };
+		if (n === 404)
+			return { text: T('不存在'), tone: 'warn', detail: T('页面不存在（HTTP 404）') };
+		if (n === 429)
+			return { text: T('被限流'), tone: 'warn', detail: T('被限流（HTTP 429）') };
+		if (n >= 400 && n < 500)
+			return { text: T('被拒绝'), tone: 'warn', detail: T('请求被拒（HTTP %s）').replace('%s', String(n)) };
+		if (n >= 500 && n < 600)
+			return { text: T('服务异常'), tone: 'bad', detail: T('服务端异常（HTTP %s）').replace('%s', String(n)) };
+		return { text: String(n), tone: 'warn', detail: 'HTTP ' + String(n) };
+	}
+
+	CFI.dom = { el: el, append: append, clear: clear, icon: icon, ipNode: ipNode };
 	CFI.fmt = {
 		DASH: DASH, num: num, ms: ms, mbps: mbps, fieldNum: fieldNum,
 		speedOf: speedOf, pad2: pad2, ago: ago, clock: clock, bytes: bytes
 	};
 	CFI.sem = {
-		tone: tone, stateWord: stateWord, why: why, errKindName: errKindName
+		tone: tone, stateWord: stateWord, why: why, errKindName: errKindName, httpCode: httpCode
 	};
 })(CFI);

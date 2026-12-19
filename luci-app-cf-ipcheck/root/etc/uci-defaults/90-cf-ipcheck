@@ -55,6 +55,22 @@ if [ -z "$_dns_tg" ] && [ -n "$_dns_rec" ]; then
 	uci -q set "cf_ipcheck.@global[0].dns_targets=$_dns_rec 1"
 fi
 
+# r238：网段记忆、哨兵巡检、DNS 防抖默认值
+cfip_default subnet_memory 1
+cfip_default sentinel_enabled 1
+cfip_default sentinel_interval_min 10
+cfip_default dns_keep_pct 15
+
+# r239：显式定时模式迁移（老配置填了 daily_times 则迁成 daily，否则 interval）
+if ! uci -q get cf_ipcheck.@global[0].schedule_mode >/dev/null 2>&1; then
+	_old_dt=$(uci -q get cf_ipcheck.@global[0].daily_times 2>/dev/null | tr -d ',; \t')
+	if [ -n "$_old_dt" ]; then
+		uci -q set 'cf_ipcheck.@global[0].schedule_mode=daily'
+	else
+		uci -q set 'cf_ipcheck.@global[0].schedule_mode=interval'
+	fi
+fi
+
 uci -q commit cf_ipcheck
 
 # 配置里有 gist_token / dns_token 明文，而 apk 解包出来的 conffile 是 0644 ——
