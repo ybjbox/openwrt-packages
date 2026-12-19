@@ -50,7 +50,8 @@ fi
 # 没装 curl 的容器里 engine 会先报 missing_curl —— 那也是"不伪造成功"，
 # 但两种原因要能分开看，所以这里按 curl 在不在分别断言。
 : >"$ETC/best-ip.txt"
-CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_COMMUNITY_SOURCES='' \
+rm -f "$ETC/subnet-mem.tsv"
+CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_SUBNET_MEMORY=0 CFIP_COMMUNITY_SOURCES='' \
 	sh "$BIN" run >/dev/null 2>&1
 if command -v curl >/dev/null 2>&1; then want_reason=empty_pool; else want_reason=missing_curl; fi
 reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$RUN/status.json" 2>/dev/null)
@@ -84,9 +85,10 @@ esac
 # 这条不依赖 curl：引擎里 sink 检查排在 curl 检查之前，正是为了让没装 curl 的
 # busybox 容器也能把它跑到。
 : >"$ETC/best-ip.txt"
+rm -f "$ETC/subnet-mem.tsv"
 if command -v su >/dev/null 2>&1; then
 	CFIP_NULL_DEV="$RUN/.null-sink" CFIP_PROBE_USER=cfip-no-such-user \
-	CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_COMMUNITY_SOURCES='' \
+	CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_SUBNET_MEMORY=0 CFIP_COMMUNITY_SOURCES='' \
 		sh "$BIN" run >/dev/null 2>&1
 	reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$RUN/status.json" 2>/dev/null)
 	if [ "$reason" = sink_not_writable ]; then
@@ -97,7 +99,7 @@ if command -v su >/dev/null 2>&1; then
 	fi
 	# 反向对照：同一个 sink 换成 root 直发就必须写得动，否则上面那条是空断言。
 	CFIP_NULL_DEV="$RUN/.null-sink" CFIP_PROBE_USER=none \
-	CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_COMMUNITY_SOURCES='' \
+	CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_SUBNET_MEMORY=0 CFIP_COMMUNITY_SOURCES='' \
 		sh "$BIN" run >/dev/null 2>&1
 	reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$RUN/status.json" 2>/dev/null)
 	if [ "$reason" != sink_not_writable ]; then
@@ -117,7 +119,8 @@ maxp=$(cat /proc/sys/kernel/pid_max 2>/dev/null || echo 32768)
 deadpid=$((${maxp:-32768} + 1))
 printf '%s %s\n' "$deadpid" "$(date +%s)" >"$RUN/lock"
 : >"$ETC/best-ip.txt"
-CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_COMMUNITY_SOURCES='' \
+rm -f "$ETC/subnet-mem.tsv"
+CFIP_USE_OFFICIAL_RANGES=0 CFIP_REUSE_LAST=0 CFIP_SUBNET_MEMORY=0 CFIP_COMMUNITY_SOURCES='' \
 	sh "$BIN" run >/dev/null 2>&1
 reason=$(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' "$RUN/status.json" 2>/dev/null)
 if [ "$reason" = "$want_reason" ]; then
@@ -139,8 +142,8 @@ fi
 # 真机曾实测这条管道 209 秒才关闭（后台轮次继承了它），页面点完测速后近半分钟
 # 显示「路由器没有回应」，F5 才恢复。
 t0=$(date +%s)
-rm -f "$RUN/status.json"   # 清掉上一轮的 error，别让等待循环被旧状态提前放行
-sh "$BIN" run-now | cat >/dev/null 2>&1
+rm -f "$RUN/status.json" "$ETC/subnet-mem.tsv"   # 清掉上一轮的 error 与网段记忆，别让等待循环被旧状态提前放行
+CFIP_SUBNET_MEMORY=0 sh "$BIN" run-now | cat >/dev/null 2>&1
 t1=$(date +%s)
 if [ $((t1 - t0)) -le 10 ]; then
 	echo '[PASS] run-now 的响应管道立即关闭'

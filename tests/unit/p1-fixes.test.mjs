@@ -113,9 +113,10 @@ test('P1-6 (D-1) 55-form-schema.js 修正 3 处误导性帮助文案并同步权
 });
 
 test('P1-1 / P1-2 / P1-3 / P1-6 引擎与 apply-dns.sh 加固静态与结构检查', () => {
-	// P1-1: build_pool 按 C_OFFICIAL 动态分配 comm_cap
+	// P1-1: build_pool 按 C_OFFICIAL 动态分配 comm_cap（基于扣去网段记忆后的 explore 预算）
 	const bp = ENG.slice(ENG.indexOf('build_pool() {'), ENG.indexOf('\n}\n', ENG.indexOf('build_pool() {')));
-	assert.match(bp, /comm_cap=\$keep/, 'C_OFFICIAL=0 时社区源应分配全部 keep 预算');
+	assert.match(bp, /explore=\$\(\(keep - nmem\)\)/, 'build_pool 应扣除网段记忆名额计算 explore 预算');
+	assert.match(bp, /comm_cap=\$explore/, 'C_OFFICIAL=0 时社区源应分配全部 explore 预算（空记忆时即全部 keep）');
 	assert.doesNotMatch(bp, /for s in \$SOURCES/, 'build_pool 不应使用未加引号的 $SOURCES');
 
 	// P1-3: pool_community 并发抓取 + 消除未加引号 $SOURCES

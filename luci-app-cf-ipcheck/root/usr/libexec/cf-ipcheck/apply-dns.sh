@@ -98,6 +98,7 @@ IP_ARG=''
 # 本轮测过的机房码（逗号分隔，见 round_colos）。放在这里赋值是给 set -u 兜底：
 # --selftest 不跑主流程，但仍会直接驱动 handle_target 的判据函数。
 ROUND_COLOS=''
+KEEP_PCT=15
 
 usage() {
 	cat <<'U'
@@ -174,6 +175,7 @@ env_of() {
 		dns_token_file) printf '%s' "${CFIP_DNS_TOKEN_FILE:-}" ;;
 		dns_comment)    printf '%s' "${CFIP_DNS_COMMENT:-}" ;;
 		dns_auto_name)  printf '%s' "${CFIP_DNS_AUTO_NAME:-}" ;;
+		dns_keep_pct)   printf '%s' "${CFIP_DNS_KEEP_PCT:-}" ;;
 		*)              printf '' ;;
 	esac
 }
@@ -454,6 +456,109 @@ budget_ok() {
 	return 1
 }
 
+# 取本轮 result.json 路径：优先 /tmp，路由器重启 /tmp 清空后回退 /etc 持久副本。
+result_file() {
+	if [ -f "$RUN_DIR/result.json" ]; then
+		printf '%s' "$RUN_DIR/result.json"
+	elif [ -f "$ETC_DIR/result.json" ]; then
+		printf '%s' "$ETC_DIR/result.json"
+	fi
+}
+
+# 本轮到底测过哪些机房：合并 result.json 的 items[].colo 与 dc_summary[].dc（空串忽略）。
+# P0-5：仅读 items[] 会漏掉「本轮测过但未进全局 Top 10」的机房，导致 @机房清空保护错判；
+# 合并 dc_summary[].dc 后可准确反映本轮实测覆盖的全部机房集合。
+round_colos() { # $1=result.json -> stdout 逗号分隔的机房码（去重、排序）
+	[ -n "$JQ" ] || return 0
+	[ -f "${1:-}" ] || return 0
+	"$JQ" -r '[ (.items[]? | (.colo // "")), (.dc_summary[]? | (.dc // "")) | select(. != "") ] | unique | join(",")' "$1" 2>/dev/null || true
+}
+
+# $1=逗号分隔的本轮机房集合 $2=要查的机房码（支持逗号分隔多机房，如 NRT,KIX）-> 0 = 任一命中
+# P0-5：同域名多行合并后的 _colo 形如 NRT,KIX，必须逐个拆开匹配，不能整串做子串匹配
+# （ROUND_COLOS 排序为 KIX,LAX,NRT 时整串 NRT,KIX 永远匹配不上）。
+round_colo_has() {
+	_rch_set=",${1:-},"
+	_rch_ifs=$IFS
+	IFS=,
+	set -f
+	# shellcheck disable=SC2086
+	set -- ${2:-}
+	set +f
+	IFS=$_rch_ifs
+	for _rch_c in "$@"; do
+		[ -n "$_rch_c" ] || continue
+		case "$_rch_set" in
+			*",$_rch_c,"*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# 防抖换 IP：若当前线上由本工具管理的健康 IP（2xx/3xx，未跌破门槛）与新榜第 N 名差距
+# 在 keep_pct% 以内（延迟 <= cutoff * (1 + pct/100)，且全局模式下实测速度 >= cutoff * (1 - pct/100)），
+# 优先保留这些线上健康 IP，其余名额从本轮候选池补齐，避免接近水平的 IP 每轮来回换。
+# 参数：$1=result.json $2=机房码（空=全局） $3=期望条数 $4=keep_pct $5=候选池（换行分隔） $6=当前线上IP（换行分隔）
+hysteresis_pick() {
+	_hp_rf=${1:-}
+	_hp_colo=${2:-}
+	_hp_n=${3:-1}
+	_hp_pct=${4:-0}
+	_hp_pool=${5:-}
+	_hp_mine=${6:-}
+	case "$_hp_n" in ''|*[!0-9]*|0) return 0 ;; esac
+	case "$_hp_pct" in ''|*[!0-9]*) _hp_pct=0 ;; esac
+	if [ "$_hp_pct" -le 0 ] 2>/dev/null || [ -z "$JQ" ] || [ ! -r "$_hp_rf" ] || [ -z "$_hp_pool" ] || [ -z "$_hp_mine" ]; then
+		printf '%s\n' "$_hp_pool" | grep . | head -n "$_hp_n"
+		return 0
+	fi
+	_hp_out=$("$JQ" -r \
+		--arg codes ",$_hp_colo," \
+		--argjson n "$_hp_n" \
+		--argjson pct "$_hp_pct" \
+		--arg pool "$_hp_pool" \
+		--arg mine "$_hp_mine" '
+		def dedup: reduce .[] as $x ([]; if index($x) then . else . + [$x] end);
+		def okcode: ((has("code") | not) or ((.code // 0) >= 200 and (.code // 0) < 400));
+		($pool | split("\n") | map(select(length > 0)) | dedup) as $p |
+		($mine | split("\n") | map(select(length > 0)) | dedup) as $m |
+		if ($p | length) == 0 or ($n <= 0) then empty
+		elif $pct <= 0 or ($m | length) == 0 then ($p[:$n] | .[])
+		else
+			(reduce (.items[]? | select((.below_gate // 0) == 1 and .ip != null) | .ip) as $ip ({}; .[$ip] = true)) as $bg |
+			(if $codes == ",," then
+				((reduce (.dc_summary[]?.items[]? | select(okcode and .ip != null)) as $it ({};
+					if ($bg[$it.ip] | not) then .[$it.ip] = { t: ($it.ttfb_ms // 0), b: ($it.speed_bps // 0) } else . end))
+				+
+				(reduce (.items[]? | select(okcode and (.below_gate // 0) != 1 and .ip != null)) as $it ({};
+					.[$it.ip] = { t: ($it.ttfb_ms // 0), b: ($it.speed_bps // 0) })))
+			else
+				(reduce (.dc_summary[]? | select($codes | index("," + (.dc // "") + ",")) | .items[]? | select(okcode and .ip != null)) as $it ({};
+					if ($bg[$it.ip] | not) then .[$it.ip] = { t: ($it.ttfb_ms // 0), b: ($it.speed_bps // 0) } else . end))
+			end) as $metrics |
+			($p[([$n, ($p | length)] | min) - 1]) as $ref_ip |
+			($metrics[$ref_ip]) as $ref |
+			if ($ref == null) or (($ref.t // 0) <= 0) then ($p[:$n] | .[])
+			else
+				($m | map(select(
+					($metrics[.] != null) and
+					(($metrics[.].t // 0) > 0) and
+					(($metrics[.].t // 0) <= ($ref.t * (100 + $pct) / 100)) and
+					(if ($codes == ",," and (($ref.b // 0) > 0)) then
+						(($metrics[.].b // 0) >= ($ref.b * (100 - $pct) / 100))
+					else true end)
+				)) | sort_by($metrics[.].t) | .[:$n]) as $kept |
+				([$kept[], ($p[] | select(. as $x | ($kept | index($x)) | not))] | .[:$n] | .[])
+			end
+		end
+	' "$_rf" 2>/dev/null) || _hp_out=''
+	if [ -n "$_hp_out" ]; then
+		printf '%s\n' "$_hp_out"
+	else
+		printf '%s\n' "$_hp_pool" | grep . | head -n "$_hp_n"
+	fi
+}
+
 # ---------------------------------------------------------------- 自检（离线）
 
 selftest() {
@@ -675,6 +780,40 @@ jp.example.com 1 @NRT' 'example.com' 2>/dev/null)" 'jp.example.com|2|example.com
 				[.result[]|select(((.comment//"")|startswith($m))|not)|.content] as $other
 				| (["3.3.3.3","9.9.9.9"] - $other) | join(",")')" \
 			'3.3.3.3'
+
+		# ---- 防抖换 IP（hysteresis_pick）----
+		_tmp5="${TMPDIR:-/tmp}/cfip-hyst.$$"
+		mkdir -p "$_tmp5" 2>/dev/null
+		cat >"$_tmp5/result.json" <<'JSON'
+{"items":[
+  {"ip":"3.3.3.3","code":200,"ttfb_ms":100,"speed_bps":10000000},
+  {"ip":"4.4.4.4","code":200,"ttfb_ms":105,"speed_bps":10000000},
+  {"ip":"1.1.1.1","code":200,"ttfb_ms":112,"speed_bps":9200000},
+  {"ip":"2.2.2.2","code":200,"ttfb_ms":160,"speed_bps":9500000},
+  {"ip":"5.5.5.5","code":403,"ttfb_ms":50,"speed_bps":12000000}
+],
+ "dc_summary":[
+  {"dc":"NRT","items":[
+    {"ip":"3.3.3.3","code":200,"ttfb_ms":100},
+    {"ip":"4.4.4.4","code":200,"ttfb_ms":105},
+    {"ip":"1.1.1.1","code":200,"ttfb_ms":112},
+    {"ip":"2.2.2.2","code":200,"ttfb_ms":160},
+    {"ip":"5.5.5.5","code":403,"ttfb_ms":50}
+  ]}
+]}
+JSON
+		_hp_pool=$(printf '3.3.3.3\n4.4.4.4\n1.1.1.1\n2.2.2.2\n')
+		_hp_mine=$(printf '1.1.1.1\n2.2.2.2\n5.5.5.5\n')
+		chk '防抖保留 15% 内健康旧 IP，替换劣化与 403 IP（全局）' \
+			"$(hysteresis_pick "$_tmp5/result.json" '' 2 15 "$_hp_pool" "$_hp_mine" | tr '\n' ',')" \
+			'1.1.1.1,3.3.3.3,'
+		chk '防抖保留 15% 内健康旧 IP（@机房）' \
+			"$(hysteresis_pick "$_tmp5/result.json" 'NRT' 2 15 "$_hp_pool" "$_hp_mine" | tr '\n' ',')" \
+			'1.1.1.1,3.3.3.3,'
+		chk '防抖阈值设为 0 时关闭防抖，严格按新榜前 N' \
+			"$(hysteresis_pick "$_tmp5/result.json" '' 2 0 "$_hp_pool" "$_hp_mine" | tr '\n' ',')" \
+			'3.3.3.3,4.4.4.4,'
+		rm -rf "$_tmp5" 2>/dev/null
 	else
 		printf '[SKIP] 没有 jq，跳过请求体与集合断言\n'
 	fi
@@ -776,6 +915,13 @@ case "$TTL" in
 esac
 [ "$TTL" -ge 1 ] && [ "$TTL" -le 86400 ] || { log "dns_ttl 超出 1..86400（$TTL），不执行"; exit 2; }
 
+KEEP_PCT=$(cfg dns_keep_pct)
+KEEP_PCT=${KEEP_PCT:-15}
+case "$KEEP_PCT" in
+	''|*[!0-9]*) log "dns_keep_pct 不是非负整数（$KEEP_PCT），按 15 处理"; KEEP_PCT=15 ;;
+esac
+[ "$KEEP_PCT" -le 50 ] || { log "dns_keep_pct 超过上限 50（$KEEP_PCT），按 50 处理"; KEEP_PCT=50; }
+
 if [ "$(cfg dns_proxied)" = '1' ]; then
 	log 'dns_proxied=1 被忽略：橙云会让优选 IP 失效，这里固定灰云（proxied=false）'
 fi
@@ -852,15 +998,6 @@ if [ -z "$CANDIDATES" ]; then
 fi
 CAND_TOTAL=$(printf '%s\n' "$CANDIDATES" | grep -c .)
 
-# 取本轮 result.json 路径：优先 /tmp，路由器重启 /tmp 清空后回退 /etc 持久副本。
-result_file() {
-	if [ -f "$RUN_DIR/result.json" ]; then
-		printf '%s' "$RUN_DIR/result.json"
-	elif [ -f "$ETC_DIR/result.json" ]; then
-		printf '%s' "$ETC_DIR/result.json"
-	fi
-}
-
 # 这些机房本轮的候选 IP：跨机房合并后按 ttfb 升序（每行一个）。
 # 数据取自 result.json 的 dc_summary（每块的 items 已按 ttfb 排好，这里再全局排一次）。
 colo_ips() { # $1=逗号分隔的机房码 $2=ok（默认，只发 2xx/3xx）/ all（不过滤）
@@ -874,36 +1011,6 @@ colo_ips() { # $1=逗号分隔的机房码 $2=ok（默认，只发 2xx/3xx）/ a
 		  | select($mode == "all" or (has("code") | not) or ((.code // 0) >= 200 and (.code // 0) < 400))
 		  | { ip: .ip, t: (.ttfb_ms // 1000000000) } ]
 		| sort_by(.t) | .[].ip' "$_rf" 2>/dev/null
-}
-
-# 本轮到底测过哪些机房：合并 result.json 的 items[].colo 与 dc_summary[].dc（空串忽略）。
-# P0-5：仅读 items[] 会漏掉「本轮测过但未进全局 Top 10」的机房，导致 @机房清空保护错判；
-# 合并 dc_summary[].dc 后可准确反映本轮实测覆盖的全部机房集合。
-round_colos() { # $1=result.json -> stdout 逗号分隔的机房码（去重、排序）
-	[ -n "$JQ" ] || return 0
-	[ -f "${1:-}" ] || return 0
-	"$JQ" -r '[ (.items[]? | (.colo // "")), (.dc_summary[]? | (.dc // "")) | select(. != "") ] | unique | join(",")' "$1" 2>/dev/null || true
-}
-
-# $1=逗号分隔的本轮机房集合 $2=要查的机房码（支持逗号分隔多机房，如 NRT,KIX）-> 0 = 任一命中
-# P0-5：同域名多行合并后的 _colo 形如 NRT,KIX，必须逐个拆开匹配，不能整串做子串匹配
-# （ROUND_COLOS 排序为 KIX,LAX,NRT 时整串 NRT,KIX 永远匹配不上）。
-round_colo_has() {
-	_rch_set=",${1:-},"
-	_rch_ifs=$IFS
-	IFS=,
-	set -f
-	# shellcheck disable=SC2086
-	set -- ${2:-}
-	set +f
-	IFS=$_rch_ifs
-	for _rch_c in "$@"; do
-		[ -n "$_rch_c" ] || continue
-		case "$_rch_set" in
-			*",$_rch_c,"*) return 0 ;;
-		esac
-	done
-	return 1
 }
 
 # 某 IP 是否在换行分隔的列表里
@@ -1029,6 +1136,7 @@ handle_target() {
 	if [ "$DRY" = 1 ]; then
 		printf '[dry-run] %s（zone %s）\n' "$_tag" "$_z"
 		printf '          机房: %s\n' "${_colo:-不限（全局前 N）}"
+		printf '          防抖: %s\n' "$([ "$KEEP_PCT" -gt 0 ] && printf '%s%%' "$KEEP_PCT" || printf '关闭')"
 		printf '          期望: %s\n' "$_want_csv"
 		printf '          GET   %s/zones/%s/dns_records?type=A&name=%s&per_page=100\n' "$API" "${_zid:-<zone_id>}" "$_f"
 		printf '          读回后按差异执行：缺的 POST、comment=%s 且不在期望内的 DELETE、其余不动\n' "$MARK"
@@ -1051,6 +1159,24 @@ handle_target() {
 		'.result[]|select((.comment//"")|startswith($m))|"\(.id):\(.content)"')
 	_other_n=$(printf '%s' "$_res" | "$JQ" -r --arg m "$MARK" \
 		'[.result[]|select(((.comment//"")|startswith($m))|not)]|length')
+
+	if [ "$KEEP_PCT" -gt 0 ] && [ "$_cleanup" = 0 ] && [ -z "$IP_ARG" ] && [ -z "$_idx" ] && [ -n "$_mine" ] && [ "$_want_n" -gt 0 ]; then
+		_mine_ips=$(printf '%s\n' "$_mine" | awk -F: 'NF >= 2 && $2 != "" { print $2 }')
+		_strict_want=$_want
+		_hyst_want=$(hysteresis_pick "$(result_file)" "$_colo" "$_n" "$KEEP_PCT" "$_pool" "$_mine_ips")
+		if [ -n "$_hyst_want" ]; then
+			_hyst_kept=0
+			for _hip in $_hyst_want; do
+				ip_in_list "$_hip" "$_strict_want" || _hyst_kept=$((_hyst_kept + 1))
+			done
+			if [ "$_hyst_kept" -gt 0 ]; then
+				_want=$_hyst_want
+				_want_n=$(printf '%s\n' "$_want" | grep -c .)
+				_want_csv=$(printf '%s\n' "$_want" | tr '\n' ' ' | sed 's/ $//')
+				log "$_tag：防抖保留 $_hyst_kept 条当前健康 IP（与新榜首差距 ≤${KEEP_PCT}%）"
+			fi
+		fi
+	fi
 
 	# 需要新建的：期望里有、且任何现有记录（含别人的）都没有同 content
 	_add=''

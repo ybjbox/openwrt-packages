@@ -262,6 +262,43 @@ chk 'P1 PATCH 未删未重 POST' "$(grep -c '^POST\|^DELETE' "$TRACE")" 0
 chk 'P1 PATCH 后记录 TTL 更新为 60' "$(awk -F'|' '$3=="keep1"{print $6}' "$STORE")" 60
 
 reset
+echo "=== 4k. 防抖换 IP：保留阈值内健康旧 IP，替换劣化与 403 IP ==="
+seed cf.example.com live1 1.1.1.1 cf-ipcheck
+seed cf.example.com live2 2.2.2.2 cf-ipcheck
+seed cf.example.com live3 5.5.5.5 cf-ipcheck
+cat >"$S/run/result.json" <<'JSON'
+{"items":[
+  {"ip":"3.3.3.3","code":200,"ttfb_ms":100,"speed_bps":10000000},
+  {"ip":"4.4.4.4","code":200,"ttfb_ms":105,"speed_bps":10000000},
+  {"ip":"1.1.1.1","code":200,"ttfb_ms":112,"speed_bps":9200000},
+  {"ip":"2.2.2.2","code":200,"ttfb_ms":160,"speed_bps":9500000},
+  {"ip":"5.5.5.5","code":403,"ttfb_ms":50,"speed_bps":12000000}
+],
+ "dc_summary":[
+  {"dc":"NRT","items":[
+    {"ip":"3.3.3.3","code":200,"ttfb_ms":100},
+    {"ip":"4.4.4.4","code":200,"ttfb_ms":105},
+    {"ip":"1.1.1.1","code":200,"ttfb_ms":112},
+    {"ip":"2.2.2.2","code":200,"ttfb_ms":160},
+    {"ip":"5.5.5.5","code":403,"ttfb_ms":50}
+  ]}
+]}
+JSON
+env MOCK_STORE="$STORE" CFIP_CURL="$MK" CFIP_RUN_DIR="$S/run" CFIP_ETC_DIR="$S/etc" \
+	CFIP_UCI=/bin/false MOCK_CURL="$MK" CFIP_DNS_TOKEN=x CFIP_DNS_KEEP_PCT=15 \
+	CFIP_DNS_TARGETS="cf.example.com 2" sh "$AD" --manual >/dev/null 2>&1; rc=$?
+chk '防抖开启：退出码 0' "$rc" 0
+chk '防抖保留 1.1.1.1 并补入 3.3.3.3（仅 2 条）' \
+	"$(awk -F'|' '$2=="cf.example.com"{print $4}' "$STORE" | sort | tr '\n' ',')" '1.1.1.1,3.3.3.3,'
+chk '防抖日志明确说明保留 1 条健康 IP' "$(has_log '防抖保留 1 条当前健康 IP')" yes
+env MOCK_STORE="$STORE" CFIP_CURL="$MK" CFIP_RUN_DIR="$S/run" CFIP_ETC_DIR="$S/etc" \
+	CFIP_UCI=/bin/false MOCK_CURL="$MK" CFIP_DNS_TOKEN=x CFIP_DNS_KEEP_PCT=0 \
+	CFIP_DNS_TARGETS="cf.example.com 2" sh "$AD" --manual >/dev/null 2>&1; rc=$?
+chk '防抖关闭（0%）：退出码 0' "$rc" 0
+chk '防抖关闭（0%）：严格替换成新榜前 2（3.3.3.3,4.4.4.4）' \
+	"$(awk -F'|' '$2=="cf.example.com"{print $4}' "$STORE" | sort | tr '\n' ',')" '3.3.3.3,4.4.4.4,'
+
+reset
 echo "=== 5. DELETE 失败且记录仍在 → 部分完成（退出码 6） ==="
 seed cf.example.com old2 1.1.1.2 cf-ipcheck
 mk_write_curl

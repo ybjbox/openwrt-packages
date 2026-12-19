@@ -12,6 +12,11 @@ config global 'global'
 	# 留空就是没启用；老配置升级上来没有这一项时，uci 读到的空值与这里是同义的。
 	option daily_times ''
 
+	# 哨兵巡检：空闲期间每隔 sentinel_interval_min 分钟轻量探一下线上前 3 颗 IP（几 KB）。
+	# 只要还有任意 1 颗正常就只更新状态；连续 2 次全部异常（且不在 30 分钟冷却期内）才提前重选并同步 DNS。
+	option sentinel_enabled '1'
+	option sentinel_interval_min '10'
+
 	# 探测目标域名，逗号分隔。填你**真正要用的那个域名**（EDT/Worker 节点域名最合适）：
 	# 干扰是按 SNI 走的，用 www.cloudflare.com 测出来的“可用”不等于你节点可用。
 	# 403/404 都算达标，只看 TLS 能否走通并拿到 HTTP 响应；默认值只是开箱能跑的兜底。
@@ -31,6 +36,8 @@ config global 'global'
 	# "别人的线路"，你这条线上最快的 IP 可能就在某颗好 IP 隔壁、却不在任何清单里。
 	# 代价是每轮多约 40 次探测（几十秒）。填 0 关闭，完全按社区清单测。
 	option neighbor_expand '1'
+	# 网段记忆：记住历史优胜 /24 网段，下轮按得分生成同段新鲜主机位一起测试（最多占 60%，至少 40% 继续探索新源）。
+	option subnet_memory '1'
 	# 社区源只是"别人替你挑出来的种子"，好坏仍以本机实测为准。
 	# 每条下面的注释格式：段内/提取数 · 原始出处（2026-09-27 用
 	# api.cloudflare.com/client/v4/ips 逐条算过占比）。bestcf.pages.dev 是别人的
@@ -233,6 +240,10 @@ config global 'global'
 
 	# 秒。60 便于故障切换；填 1 表示「自动」（Cloudflare 自己的默认值）
 	option dns_ttl '60'
+
+	# 防抖换 IP（%）：当前线上健康 IP 与新榜第 N 名差距在此百分比内时优先保留不换，减少无效震荡。
+	# 默认 15（%），填 0 关闭并严格按最新排名替换，上限 50。
+	option dns_keep_pct '15'
 
 	# 令牌需要 Zone → DNS → Edit 权限。它与上面的 gist_token **不是同一个令牌**
 	# （gist 令牌只有 gist 权限），不要复用。两处都填时以 dns_token 为准。

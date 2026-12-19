@@ -27,6 +27,8 @@ selftest() {
 		RESULT_KEEP=$ETC_DIR/result.json
 		CFNETS=$ETC_DIR/cf-nets.txt
 		LAST_RUN=$ETC_DIR/lastrun
+		SUBNET_MEM=$ETC_DIR/subnet-mem.tsv
+		SENTINEL_STATE=$RUN_DIR/sentinel.state
 	fi
 	check() { # $1=desc $2=got $3=want
 		if [ "$2" = "$3" ]; then
@@ -1416,6 +1418,7 @@ FUICI
 	rm -rf "$_rd_save/src-h"
 	rm -f "$dcs" "$dct" "$dqu" "$RUN_DIR/dc.summary"
 	rm -rf "$T"
+	rm -f "$SUBNET_MEM" "$SENTINEL_STATE"
 	if [ -n "$ST_SCRATCH" ]; then
 		rm -rf "$ST_SCRATCH"
 	fi

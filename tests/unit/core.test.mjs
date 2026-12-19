@@ -263,14 +263,14 @@ test('store：run 指纹覆盖进度与机房', () => {
 	assert.notEqual(k3, k4, '机房分布变了必须重画');
 });
 
-test('字段表：36 个字段 + 高级分组，短句与分组双向可查', () => {
+test('字段表：40 个字段 + 高级分组，短句与分组双向可查', () => {
 	const groups = CFI.form.OPTIONS;
 	let n = 0;
 	Object.keys(groups).forEach((g) => { n += groups[g].length; });
-	assert.equal(n, 36); // r196 起 basic 多一个 daily_times；r227 起 probeAdv 多 speed_domain/speed_path
+	assert.equal(n, 40); // r196 起 basic 多 daily_times；r227 多 speed_domain/path；新加网段记忆/哨兵/防抖 4 项
 	assert.ok(groups.basic.indexOf('daily_times') >= 0);
 	assert.equal(groups.probe.length, 10);
-	assert.equal(groups.probeAdv.length, 14);
+	assert.equal(groups.probeAdv.length, 18);
 	assert.equal(groups.dns.length, 4);
 	assert.equal(groups.gist.length, 3);
 	assert.ok(groups.probe.indexOf('speed_probe') >= 0);
@@ -302,5 +302,5 @@ test('r229 默认值同时给浅灰提示：有 default 的字段必有 placehol
 	assert.deepEqual(bad.map((o) => o.name), [], 'placeholder 与 default 必须一致');
 
 	const withDef = [...uniq.values()].filter((o) => o.default !== undefined && o.default !== '');
-	assert.equal(withDef.length, 24); // 25 处 dflt() 里 daily_times 是空默认
+	assert.equal(withDef.length, 28); // 29 处 dflt() 里 daily_times 是空默认
 });
