@@ -88,6 +88,8 @@
 	display: inline-grid;
 	grid-template-columns: 3ch auto 3ch auto 3ch auto 3ch;
 	align-items: baseline;
+	justify-self: start;
+	width: max-content;
 	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	font-variant-numeric: tabular-nums;
 	letter-spacing: 0;
@@ -309,6 +311,7 @@
 .cfp .lline { display: flex; gap: 8px; min-height: 1.45em; padding-left: 2px; border-radius: var(--cfi-r-sm); }
 .cfp .lline:hover { background: color-mix(in srgb, currentColor 4%, transparent); }
 .cfp .lts { flex: 0 0 9.6em; color: var(--cfi-muted); white-space: nowrap; padding-right: 10px; border-right: 1px solid var(--cfi-line); }
+.cfp .logbox.is-full .lts { flex-basis: 15.5em; }
 .cfp .lmsg { flex: 1 1 auto; min-width: 0; word-break: normal; overflow-wrap: anywhere; padding-left: 2px; }
 .cfp .lline.bad { color: var(--cfi-bad); }
 .cfp .lline.warn { color: var(--cfi-warn); }
@@ -477,7 +480,7 @@
 .cfp .cbi-value[data-name="dns_targets"] textarea { display: none; }
 
 /* ---- 原生详情弹窗内容（外壳由 ui.showModal 提供） ------------------ */
-.cfp-modal { --cfi-line: color-mix(in srgb, currentColor 20%, transparent); --cfi-line-strong: color-mix(in srgb, currentColor 55%, transparent); --cfi-muted: color-mix(in srgb, currentColor 74%, transparent); --cfi-primary: var(--primary, #0b6bcb); --cfi-primary-strong: color-mix(in srgb, var(--cfi-primary) 88%, #000); --cfi-ok: #1f7a45; --cfi-warn: #9a5b00; --cfi-bad: #b3261e; }
+.cfp-modal { --cfi-line: #E5E7EB; --cfi-line-strong: #D1D5DB; --cfi-muted: #6B7280; --cfi-primary: #18181B; --cfi-primary-strong: #111827; --cfi-on-primary: #FFFFFF; --cfi-ok: #047857; --cfi-warn: #B45309; --cfi-bad: #B91C1C; }
 .cfp-modal-body { display: grid; gap: 12px; }
 .cfp-modal .button-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 /* r201：.cfp 是页面容器，带 padding-top:40px（给页头留白）；弹窗根节点也挂着 .cfp，
@@ -862,7 +865,7 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 .cfp .cfp-dc {
 	--dc-cols: minmax(112px, 1.3fr) 52px 86px minmax(144px, 1.2fr) 52px;
 	--dc-pad: 26px;
-	--dc-ip-cols: minmax(0, 1fr) 64px 80px 88px;
+	--dc-ip-cols: minmax(0, 1fr) 64px 80px 118px;
 	--dc-ip-pad: 32px;
 }
 .cfp .dc-head {
@@ -1029,8 +1032,11 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 	font-size: 12px; line-height: 1.65;
 }
 .cfp .run-recent-line {
+	display: flex; gap: 8px; padding: 2px 0;
 	color: var(--cfi-muted); white-space: pre-wrap; overflow-wrap: break-word;
 }
+.cfp .run-recent-ts { flex: 0 0 auto; white-space: nowrap; }
+.cfp .run-recent-msg { flex: 1 1 auto; min-width: 0; }
 .cfp .run-recent-line + .run-recent-line { border-top: 1px solid var(--cfi-line); }
 .cfp .cbi-section > h3.cfp-sec-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; user-select: none; }
 .cfp .cfp-sec-caret {
@@ -1100,7 +1106,7 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 	.cfp .tbl td.c-ttfb { grid-column: 3; grid-row: 2; font-size: 12px; }
 	.cfp .tbl td.c-ttfb::before { content: '首字节 '; color: var(--cfi-muted); }
 	.cfp .tbl td.c-spd { grid-column: 2 / span 2; grid-row: 3; }
-	.cfp .tbl td.c-spd::before { content: '吞吐 '; color: var(--cfi-muted); }
+	.cfp .tbl td.c-spd::before { content: '速度 '; color: var(--cfi-muted); }
 	.cfp .tbl td.c-q { display: none; }
 	.cfp .tbl td.ip { font-size: 15px; }
 	.cfp .tbl tr.top td:first-child { box-shadow: none; }
@@ -1326,6 +1332,7 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 	gap: 8px 12px; margin-top: 12px; padding-top: 12px;
 	border-top: 1px solid var(--cfi-line);
 }
+.cfp .cfp-dns-bar[hidden] { display: none; }
 .cfp .cfp-dns-status { font-size: 12px; line-height: 1.5; }
 .cfp .cfp-dns-status.ok { color: var(--cfi-ok); }
 .cfp .cfp-dns-status.warn { color: var(--cfi-warn); }
@@ -1360,12 +1367,14 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 .cfp .cfp-hero-dot {
 	width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--cfi-ok); flex-shrink: 0;
 }
+.cfp .cfp-hero-dot.warn { background: var(--cfi-warn); }
 .cfp .cfp-hero-text { font-weight: 500; }
 .cfp .cfp-hero-tag {
 	display: inline-flex; align-items: center; padding: 2px 8px;
 	font-size: 12px; font-weight: 500; border-radius: 999px;
 }
 .cfp .cfp-hero-tag.ok { background: var(--cfi-ok-bg); color: var(--cfi-ok); }
+.cfp .cfp-hero-tag.warn { background: var(--cfi-warn-bg); color: var(--cfi-warn); }
 .cfp .cfp-hero-warn {
 	appearance: none; background: var(--cfi-warn-bg); color: var(--cfi-warn);
 	border: 1px solid color-mix(in srgb, var(--cfi-warn) 35%, transparent);
@@ -1399,6 +1408,7 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 	display: grid; grid-template-columns: minmax(14em, 1.4fr) 1fr 0.7fr 0.8fr 0.9fr minmax(10em, 1.4fr);
 	gap: 8px; align-items: center; padding: 9px 12px; font-size: 13px; cursor: pointer;
 }
+.cfp .cfp-backup-row > * { min-width: 0; }
 .cfp .cfp-backup-row:first-child { border-top: 0; }
 .cfp .cfp-backup-row:hover { background: var(--cfi-surface-mid); }
 .cfp .cfp-backup-tag {
@@ -1435,6 +1445,7 @@ html.cfp-dark .cfp[class] input[type=checkbox] {
 @media (max-width: 767px) {
 	.cfp .cfp-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 	.cfp .cfp-backup-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+	.cfp .cfp-backup-row .q { grid-column: 1 / -1; white-space: normal; }
 	.cfp .cfp-savebar { bottom: 8px; padding: 10px 12px; }
 	.cfp .cfp-savebar-a { width: 100%; justify-content: flex-end; }
 }

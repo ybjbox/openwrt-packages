@@ -453,7 +453,7 @@
 					if (Number(d.speed_truncated))
 						parts.push(CFI.T('截断'));
 				} else {
-					parts.push(CFI.T('吞吐未测到'));
+					parts.push(CFI.T('速度未测到'));
 				}
 			}
 			return (mode === 'speed' ? CFI.T('测速：') : CFI.T('延迟：')) + parts.join(' · ');
@@ -603,7 +603,7 @@
 				n.inner.appendChild(el('div', { class: 'dc-iphead' }, [
 					el('span', { text: CFI.T('IP') }),
 					el('span', { class: 'r', text: CFI.T('首字节') }),
-					el('span', { class: 'r', text: CFI.T('吞吐') }),
+					el('span', { class: 'r', text: CFI.T('速度') }),
 					el('span', { class: 'r', text: CFI.T('操作') })
 				]));
 				items.forEach(function (x) {
@@ -728,7 +728,12 @@
 		var rows = 0;
 		var filter = 'all';
 		var full = false;
+		var paused = false;
 		var stick = true;
+
+		function syncBoxClass() {
+			box.className = 'logbox f-' + filter + (paused ? ' paused' : '') + (full ? ' is-full' : '');
+		}
 
 		function nearTop() {
 			return box.scrollTop < 24;
@@ -814,11 +819,12 @@
 
 		function setFilter(f) {
 			filter = f;
-			box.className = 'logbox f-' + f;
+			syncBoxClass();
 		}
 
 		function setFull(b) {
 			full = !!b;
+			syncBoxClass();
 			var text = prev;
 			rebuild(text);
 			if (text)
@@ -826,7 +832,8 @@
 		}
 
 		function setPaused(b) {
-			box.className = 'logbox f-' + filter + (b ? ' paused' : '');
+			paused = !!b;
+			syncBoxClass();
 		}
 
 		function setFollow(b) {
@@ -970,7 +977,7 @@
 			{ id: 'canary', label: CFI.T('出口自检') },
 			{ id: 'probe', label: CFI.T('探测候选') },
 			{ id: 'rank', label: CFI.T('排序 / 验证') },
-			{ id: 'speed', label: CFI.T('测吞吐') },
+			{ id: 'speed', label: CFI.T('下载测速') },
 			{ id: 'colo', label: CFI.T('识别机房') },
 			{ id: 'upload', label: CFI.T('保存结果') }
 		];

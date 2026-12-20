@@ -197,6 +197,20 @@
 		return (x / 1048576).toFixed(2) + 'MB';
 	}
 
+	function duration(sec) {
+		if (sec == null || sec === '')
+			return DASH;
+		var x = Number(sec);
+		if (!isFinite(x) || x < 0)
+			return DASH;
+		var s = Math.round(x);
+		if (s < 60)
+			return T('%s 秒').replace('%s', String(s));
+		var m = Math.floor(s / 60);
+		var r = s % 60;
+		return r ? T('%s 分 %s 秒').replace('%s', String(m)).replace('%s', String(r)) : T('%s 分').replace('%s', String(m));
+	}
+
 	/* ---- 状态 → 信号与文案 --------------------------------------------- */
 	function tone(st) {
 		switch (st.state) {
@@ -250,7 +264,7 @@
 			case 'parse_error':
 				return T('引擎回了话，但内容读不懂（格式异常）。把「日志」最后几行原样贴出来排查。');
 			case 'empty_pool':
-				return T('候选池是空的：社区源一条都没拉到，官方网段又关着。去「诊断」补源并检测，或临时打开「Cloudflare 官方网段」。');
+				return T('候选池是空的：社区源一条都没拉到，官方网段又关着。去「IP 来源与诊断」补源并检测，或临时打开「Cloudflare 官方网段」。');
 			case 'missing_curl':
 				return T('这台机器上没有 curl。所有探测都由它发起，请安装 curl 与 ca-bundle。');
 			case 'missing_bin':
@@ -285,6 +299,7 @@
 			case 'timeout': return T('超时');
 			case 'tls': return T('TLS 失败');
 			case 'speed': return T('下载不达标');
+			case 'transport': return T('传输失败');
 			case 'invalid_ip': return T('地址不合法');
 			case 'stopped': return T('已停止');
 			default: return String(code);
@@ -312,12 +327,93 @@
 		return { text: String(n), tone: 'warn', detail: 'HTTP ' + String(n) };
 	}
 
+	function sentinelInfo(raw) {
+		var tip = T('定时抽查当前在用的前 3 个 IP，连续 2 次全不通会自动重测换 IP');
+		var sraw = raw == null ? '' : String(raw).replace(/^\s+|\s+$/g, '');
+		if (!sraw)
+			return { state: 'idle', ok: false, tone: 'dim', text: T('在线监测：已开启，等待首次抽查'), tag: '', tip: tip };
+		var sparts = sraw.split(/\s+/);
+		if (sparts.length >= 2 && (sparts[1] === 'ok' || sparts[1] === 'degraded' || sparts[1] === 'triggered')) {
+			var tmMatch = /T(\d{2}:\d{2})/.exec(sparts[0]);
+			var tm = tmMatch ? tmMatch[1] : '';
+			var ratio = sparts[2] || '';
+			var fails = sparts[3] || '1';
+			if (sparts[1] === 'ok')
+				return {
+					state: 'ok', ok: true, tone: 'ok',
+					text: (ratio ? T('在线监测：当前 %s 个 IP 畅通').replace('%s', ratio) : T('在线监测：当前 IP 畅通')) + (tm ? ' · ' + tm : ''),
+					tag: T('在线监测正常'), tip: tip
+				};
+			if (sparts[1] === 'degraded')
+				return {
+					state: 'degraded', ok: false, tone: 'warn',
+					text: T('在线监测：在用 IP 不可达（第 %s/2 次，满 2 次自动重测）').replace('%s', String(fails)) + (tm ? ' · ' + tm : ''),
+					tag: T('监测异常 %s/2').replace('%s', String(fails)), tip: tip
+				};
+			return {
+				state: 'triggered', ok: false, tone: 'warn',
+				text: T('在线监测：在用 IP 失效，已自动触发重测') + (tm ? ' · ' + tm : ''),
+				tag: T('已自动触发重测'), tip: tip
+			};
+		}
+		if (/^\d+$/.test(sparts[0])) {
+			if (sparts[0] === '0')
+				return { state: 'ok', ok: true, tone: 'ok', text: T('在线监测：当前 IP 畅通'), tag: T('在线监测正常'), tip: tip };
+			return {
+				state: 'degraded', ok: false, tone: 'warn',
+				text: T('在线监测：在用 IP 不可达（第 %s/2 次，满 2 次自动重测）').replace('%s', sparts[0]),
+				tag: T('监测异常 %s/2').replace('%s', sparts[0]), tip: tip
+			};
+		}
+		return { state: 'unknown', ok: false, tone: 'dim', text: T('在线监测：状态未知'), tag: '', tip: tip };
+	}
+
+	function dnsInfo(st) {
+		st = st || {};
+		var rawRc = st.dns_last_rc;
+		var hasRc = rawRc !== null && rawRc !== undefined && rawRc !== '' &&
+			isFinite(Number(rawRc)) && Number(rawRc) >= 0;
+		var at = st.dns_last_at ? String(st.dns_last_at) : '';
+		var msg = st.dns_last_msg ? String(st.dns_last_msg) : '';
+		var hm = (/T(\d{2}:\d{2})/.exec(at) || [])[1] || '';
+		var hms = (/T(\d{2}:\d{2}:\d{2})/.exec(at) || [])[1] || at;
+		if (!at && !hasRc)
+			return {
+				state: 'idle', ok: false, tone: 'dim',
+				runText: T('DNS 同步：尚未同步过'), setText: T('上次同步：尚未同步过'),
+				tag: '', tip: ''
+			};
+		var rc = hasRc ? Number(rawRc) : -1;
+		if (rc === 0)
+			return {
+				state: 'ok', ok: true, tone: 'ok',
+				runText: T('DNS 同步：正常') + (hm ? ' · ' + hm : ''),
+				setText: T('上次同步：正常') + (hms ? ' · ' + hms : ''),
+				tag: T('DNS 已同步'), tip: msg
+			};
+		if (rc === 6)
+			return {
+				state: 'partial', ok: false, tone: 'warn',
+				runText: T('DNS 同步：部分完成') + (hm ? ' · ' + hm : ''),
+				setText: T('上次同步：部分完成') + (hms ? ' · ' + hms : '') + (msg ? '（' + msg + '）' : ''),
+				tag: T('DNS 部分同步'), tip: msg
+			};
+		return {
+			state: 'fail', ok: false, tone: 'warn',
+			runText: T('DNS 同步：异常') + (hm ? ' · ' + hm : ''),
+			setText: T('上次同步：失败') + (hms ? ' · ' + hms : '') + (msg ? '（' + msg + '）' : ''),
+			tag: T('DNS 同步异常'), tip: msg
+		};
+	}
+
 	CFI.dom = { el: el, append: append, clear: clear, icon: icon, ipNode: ipNode };
 	CFI.fmt = {
 		DASH: DASH, num: num, ms: ms, mbps: mbps, fieldNum: fieldNum,
-		speedOf: speedOf, pad2: pad2, ago: ago, clock: clock, bytes: bytes
+		speedOf: speedOf, pad2: pad2, ago: ago, clock: clock, bytes: bytes,
+		duration: duration
 	};
 	CFI.sem = {
-		tone: tone, stateWord: stateWord, why: why, errKindName: errKindName, httpCode: httpCode
+		tone: tone, stateWord: stateWord, why: why, errKindName: errKindName,
+		httpCode: httpCode, sentinelInfo: sentinelInfo, dnsInfo: dnsInfo
 	};
 })(CFI);

@@ -95,7 +95,16 @@
 			var st = (state && state.status) || {};
 			var nb = Number(st.src_bad) || 0;
 			var lg = state && state.logs;
-			var hasWarnLine = !!(lg && lg.state === 'ok' && /警告|失败|404|异常|error|warn/i.test(String(lg.text || '')));
+			var hasWarnLine = false;
+			if (lg && lg.state === 'ok' && lg.text) {
+				var lines = String(lg.text).split(/\r?\n/);
+				for (var li = 0; li < lines.length; li++) {
+					if (lines[li] && CFI.log.tone(lines[li])) {
+						hasWarnLine = true;
+						break;
+					}
+				}
+			}
 			if (!nb && !hasWarnLine) {
 				diagBar.hidden = true;
 				return;

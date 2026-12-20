@@ -259,23 +259,8 @@
 		var lastDnsState = {};
 
 		function dnsStatusText(st) {
-			st = st || {};
-			var rc = Number(st.dns_last_rc);
-			var at = st.dns_last_at ? String(st.dns_last_at) : '';
-			var msg = st.dns_last_msg ? String(st.dns_last_msg) : '';
-			var tm = '';
-			if (at) {
-				var m = /T(\d{2}:\d{2}:\d{2})/.exec(at);
-				tm = m ? m[1] : at;
-			}
-			if (!at && !(rc >= 0))
-				return { text: CFI.T('上次同步：尚未同步过'), tone: 'dim' };
-			if (rc === 0)
-				return { text: CFI.T('上次同步：正常') + (tm ? ' · ' + tm : ''), tone: 'ok' };
-			return {
-				text: CFI.T('上次同步：失败') + (tm ? ' · ' + tm : '') + (msg ? '（' + msg + '）' : ''),
-				tone: 'warn'
-			};
+			var info = CFI.sem.dnsInfo(st);
+			return { text: info.setText, tone: info.tone };
 		}
 
 		function refreshDnsBar(st, busy) {

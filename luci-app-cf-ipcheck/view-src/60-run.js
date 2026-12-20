@@ -3,7 +3,7 @@
 
 	var el = CFI.dom.el;
 	var F = CFI.fmt;
-	var QUALITY_NOTE = CFI.T('质量只列异常：抖动 = 同一 IP 多次测得的首字节耗时最大差（ms，>100 才标）；速度波动 = 精测三遍首末两次的吞吐相对差（>25% 才标）；丢包 = 没打通的样本占比；未验到 CF-RAY = 没拿到机房标记；— = 没发现异常。');
+	var QUALITY_NOTE = CFI.T('质量只列异常：抖动 = 同一 IP 多次测得的首字节耗时最大差（ms，>100 才标）；速度波动 = 精测三遍首末两次的速度相对差（>25% 才标）；丢包 = 没打通的样本占比；未确认 Cloudflare 节点 = 没拿到节点校验标记；— = 没发现异常。');
 
 	/* 每个可排序列「刚切进来」时朝哪个方向走。
 	 * 首字节、机房是越小 / 越靠前越好，走 asc；吞吐正相反 —— 越大越好，
@@ -44,7 +44,7 @@
 		if (it.speed_spread != null && isFinite(Number(it.speed_spread)) && Number(it.speed_spread) > 0.25)
 			bits.push(CFI.T('速度波动 %s%').format(String(Math.round(Number(it.speed_spread) * 100))));
 		if (it.ray_ok === 0)
-			bits.push(CFI.T('未验到 CF-RAY'));
+			bits.push(CFI.T('未确认 Cloudflare 节点'));
 		return bits.join(' · ');
 	}
 
@@ -72,7 +72,7 @@
 
 		var OPT_COLS = [
 			{ key: 'colo', label: CFI.T('机房') },
-			{ key: 'spd', label: CFI.T('吞吐') },
+			{ key: 'spd', label: CFI.T('下载速度') },
 			{ key: 'q', label: CFI.T('质量') }
 		];
 		var hiddenCols = (function () {
@@ -157,7 +157,7 @@
 		});
 		var filterSel = el('select', { class: 'ctl', 'aria-label': CFI.T('筛选') }, [
 			el('option', { value: 'all', text: CFI.T('全部') }),
-			el('option', { value: 'speed', text: CFI.T('有吞吐') }),
+			el('option', { value: 'speed', text: CFI.T('有下载速度') }),
 			el('option', { value: 'issue', text: CFI.T('有质量问题') })
 		]);
 		filterSel.value = bui.filter;
@@ -577,15 +577,15 @@
 				[ CFI.T('TCP 建连'), F.ms(it.connect_ms) + ' ms' ],
 				[ CFI.T('TLS'), F.ms(it.tls_ms) + ' ms' ],
 				[ CFI.T('首字节耗时'), F.ms(it.ttfb_ms) + ' ms' ],
-				[ CFI.T('净首字节'), it.net_ttfb_ms != null && isFinite(Number(it.net_ttfb_ms)) ? (F.ms(it.net_ttfb_ms) + ' ms') : F.DASH ],
+				[ CFI.T('纯响应耗时'), it.net_ttfb_ms != null && isFinite(Number(it.net_ttfb_ms)) ? (F.ms(it.net_ttfb_ms) + ' ms') : F.DASH ],
 				[ CFI.T('总耗时'), F.ms(it.total_ms) + ' ms' ],
 				[ CFI.T('机房'), it.colo || F.DASH, it.colo ? CFI.colo.name(it.colo) : '' ],
 				[ CFI.T('胜出域名'), it.domain || F.DASH ],
-				[ CFI.T('吞吐'), F.mbps(F.speedOf(it, st.speed_unit === 'mib' ? 'mib' : 'mb')) + unit ],
-				[ CFI.T('吞吐波动'), spreadTxt ],
+				[ CFI.T('下载速度'), F.mbps(F.speedOf(it, st.speed_unit === 'mib' ? 'mib' : 'mb')) + unit ],
+				[ CFI.T('速度波动'), spreadTxt ],
 				[ CFI.T('丢包'), it.loss != null && isFinite(Number(it.loss)) ? (Number(it.loss) * 100).toFixed(1) + '%' : F.DASH ],
 				[ CFI.T('抖动'), F.ms(it.jitter_ms) + ' ms' ],
-				[ 'CF-RAY', it.ray_ok == null ? F.DASH : (Number(it.ray_ok) ? CFI.T('已验到') : CFI.T('未验到')) ]
+				[ CFI.T('Cloudflare 节点校验'), it.ray_ok == null ? F.DASH : (Number(it.ray_ok) ? CFI.T('已确认') : CFI.T('未确认')) ]
 			];
 			/* r201：拆成左右两栏（各占一半）。12 项单列时弹窗右侧整片空着，
 			   拆开按原顺序前后切，窄屏 CSS 退回单列仍是原顺序，不会错位。 */
@@ -701,39 +701,21 @@
 			sumDomain.textContent = st.domains ? (CFI.T('探测域名 %s').format(String(st.domains))) : '';
 			var t0 = Date.parse(st.started), t1 = Date.parse(st.finished);
 			sumDuration.textContent = isFinite(t0) && isFinite(t1) && t1 >= t0
-				? CFI.T('耗时 %s s').format(String(Math.round((t1 - t0) / 1000))) : '';
+				? CFI.T('耗时 %s').format(F.duration((t1 - t0) / 1000)) : '';
 			if (Number(st.dns_sync) === 1) {
-				var drc = Number(st.dns_last_rc);
-				var dat = st.dns_last_at ? String(st.dns_last_at) : '';
-				var dm = /T(\d{2}:\d{2})/.exec(dat);
-				var dtm = dm ? dm[1] : '';
-				if (!dat && !(drc >= 0)) {
-					sumDns.textContent = CFI.T('DNS 同步：尚未同步过');
-					sumDns.className = 'sum-extra-line dim';
-				} else if (drc === 0) {
-					sumDns.textContent = CFI.T('DNS 同步：正常') + (dtm ? ' · ' + dtm : '');
-					sumDns.className = 'sum-extra-line ok';
-				} else {
-					sumDns.textContent = CFI.T('DNS 同步：异常') + (dtm ? ' · ' + dtm : '');
-					sumDns.className = 'sum-extra-line warn';
-				}
+				var di = CFI.sem.dnsInfo(st);
+				sumDns.textContent = di.runText;
+				sumDns.className = 'sum-extra-line ' + di.tone;
+				sumDns.title = di.tip || '';
 				sumDns.hidden = false;
 			} else {
 				sumDns.hidden = true;
 			}
 			if (Number(st.sentinel_enabled) === 1) {
-				var sraw = st.sentinel_state ? String(st.sentinel_state) : '';
-				var sparts = sraw ? sraw.split(/\s+/) : [];
-				if (!sparts.length) {
-					sumSentinel.textContent = CFI.T('哨兵巡检：已开启（待巡检）');
-					sumSentinel.className = 'sum-extra-line dim';
-				} else if (sparts[0] === '0') {
-					sumSentinel.textContent = CFI.T('哨兵巡检：正常');
-					sumSentinel.className = 'sum-extra-line ok';
-				} else {
-					sumSentinel.textContent = CFI.T('哨兵巡检：连续异常 %s 次').replace('%s', sparts[0]);
-					sumSentinel.className = 'sum-extra-line warn';
-				}
+				var si = CFI.sem.sentinelInfo(st.sentinel_state);
+				sumSentinel.textContent = si.text;
+				sumSentinel.className = 'sum-extra-line ' + si.tone;
+				sumSentinel.title = si.tip;
 				sumSentinel.hidden = false;
 			} else {
 				sumSentinel.hidden = true;
@@ -760,18 +742,31 @@
 			var colo = top.colo ? (CFI.colo.name(top.colo) || top.colo) : '';
 			var unit = st.speed_unit === 'mib' ? ' MiB/s' : ' MB/s';
 			var sp = F.speedOf(top, st.speed_unit === 'mib' ? 'mib' : 'mb');
-			var verdict = CFI.T('当前优选健康 · 首选') + (colo ? ' ' + colo : '') + ' ' + (top.ip || '') +
+			var bgN = Number(st.below_gate) || 0;
+			var useN = st.usable != null
+				? (Number(st.usable) || 0)
+				: Math.max(0, items.length - bgN);
+			var di = Number(st.dns_sync) === 1 ? CFI.sem.dnsInfo(st) : null;
+			var hsi = Number(st.sentinel_enabled) === 1 ? CFI.sem.sentinelInfo(st.sentinel_state) : null;
+			var noUsable = (useN <= 0 || st.published === false);
+			var dnsBad = !!(di && (di.state === 'fail' || di.state === 'partial'));
+			var senBad = !!(hsi && (hsi.state === 'degraded' || hsi.state === 'triggered'));
+			var warnHero = noUsable || dnsBad || senBad;
+			var prefix = noUsable
+				? CFI.T('本轮无可用 IP（仅余备选）· 备选')
+				: (warnHero ? CFI.T('当前存在异常 · 首选') : CFI.T('当前优选健康 · 首选'));
+			var verdict = prefix + (colo ? ' ' + colo : '') + ' ' + (top.ip || '') +
 				'（' + F.ms(metricOf(top, st)) + ' ms' + (sp > 0 ? ' / ' + F.mbps(sp) + unit : '') + '）';
 			var leftKids = [
 				el('span', { class: 'cfp-hero-main' }, [
-					el('i', { class: 'cfp-hero-dot', 'aria-hidden': 'true' }),
+					el('i', { class: 'cfp-hero-dot' + (warnHero ? ' warn' : ''), 'aria-hidden': 'true' }),
 					el('span', { class: 'cfp-hero-text', text: verdict })
 				])
 			];
-			if (Number(st.dns_sync) === 1 && Number(st.dns_last_rc) === 0)
-				leftKids.push(el('span', { class: 'cfp-hero-tag ok', text: CFI.T('DNS 已同步') }));
-			if (Number(st.sentinel_enabled) === 1 && String(st.sentinel_state || '').charAt(0) === '0')
-				leftKids.push(el('span', { class: 'cfp-hero-tag ok', text: CFI.T('哨兵正常') }));
+			if (di && di.tag)
+				leftKids.push(el('span', { class: 'cfp-hero-tag ' + di.tone, text: di.tag, title: di.tip || '' }));
+			if (hsi && hsi.tag)
+				leftKids.push(el('span', { class: 'cfp-hero-tag ' + hsi.tone, text: hsi.tag, title: hsi.tip }));
 			var bar = [ el('div', { class: 'cfp-hero-left' }, leftKids) ];
 			var nb = Number(st.src_bad) || 0;
 			if (nb > 0 && actions.gotoDiag) {
@@ -897,9 +892,18 @@
 				if (rk !== last.recent) {
 					last.recent = rk;
 					CFI.dom.clear(recentList);
-					for (var ri = 0; ri < arr.length; ri++)
-						recentList.appendChild(el('div',
-							{ class: 'run-recent-line', text: String(arr[ri]) }));
+					for (var ri = 0; ri < arr.length; ri++) {
+						var rline = String(arr[ri]);
+						var stp = (CFI.log && CFI.log.stamp) ? CFI.log.stamp(rline, false) : null;
+						if (stp) {
+							recentList.appendChild(el('div', { class: 'run-recent-line' }, [
+								el('span', { class: 'run-recent-ts mono', text: stp.shown, title: stp.title }),
+								el('span', { class: 'run-recent-msg', text: stp.rest })
+							]));
+						} else {
+							recentList.appendChild(el('div', { class: 'run-recent-line', text: rline }));
+						}
+					}
 				}
 				recentElapsed.textContent = elapsedText(st.started);
 			} else {

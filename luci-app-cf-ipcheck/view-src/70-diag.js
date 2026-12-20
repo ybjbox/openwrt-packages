@@ -11,7 +11,7 @@
 		probe: CFI.T('探测候选'),
 		rank: CFI.T('整理初榜'),
 		colo: CFI.T('识别机房'),
-		speed: CFI.T('测吞吐'),
+		speed: CFI.T('下载测速'),
 		upload: CFI.T('上传 Gist')
 	};
 
@@ -22,7 +22,7 @@
 			case 'hung':
 				return CFI.T('检测没有回应：可能是某条源太慢。先看日志最后几行，再点一次。');
 			case 'empty':
-				return CFI.T('引擎没有返回任何源：在下面源清单里填上并保存。');
+				return CFI.T('引擎没有返回任何源：在下面「IP 来源」里填上并保存。');
 			case 'parse_error':
 				return CFI.T('引擎输出的内容读不懂（格式异常）。把日志最后几行原样贴出来排查。');
 			default:
@@ -177,8 +177,8 @@
 			var names = st.src_bad_names ? String(st.src_bad_names) : '';
 			var gone = Number(st.src_gone) || 0;
 			var why = gone > 0
-				? CFI.T('其中 %s 条地址已不存在（HTTP 404），建议在源清单里更新或删掉。').format(String(gone))
-				: CFI.T('可能已更换路径，建议在源清单里更新或删掉。');
+				? CFI.T('其中 %s 条地址已不存在（HTTP 404），建议在下方「IP 来源」里更新或删掉。').format(String(gone))
+				: CFI.T('可能已更换路径，建议在下方「IP 来源」里更新或删掉。');
 			srcWarn.appendChild(CFI.ui.Msg({
 				tone: 'warn',
 				title: CFI.T('%s 条社区源没有结果').format(String(n)),
@@ -497,7 +497,7 @@
 					text: CFI.T('可能是某条社区源响应太慢或网络拥堵，稍后再点一次。')
 				}));
 			} else {
-				poolHost.appendChild(CFI.ui.Msg({ tone: 'warn', title: CFI.T('候选池没取到'), text: CFI.T('先确认源清单已保存，再点一次。') }));
+				poolHost.appendChild(CFI.ui.Msg({ tone: 'warn', title: CFI.T('候选池没取到'), text: CFI.T('先确认「IP 来源」已保存，再点一次。') }));
 			}
 		}
 

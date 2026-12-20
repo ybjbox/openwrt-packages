@@ -258,7 +258,7 @@ test('引擎：speed_mode 优先于旧双开关，merge_cfg 输出运行态摘�
 	const uciStub = path.join(tmp, 'uci');
 	fs.writeFileSync(uciStub, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(runDir, 'dns.state'), '2026-12-19T10:00:00Z\t0\tok\n');
-	fs.writeFileSync(path.join(runDir, 'sentinel.state'), '0\t3\t3\n');
+	fs.writeFileSync(path.join(runDir, 'sentinel.state'), '2026-12-20T15:00:59+0800\tok\t3/3\t0\n');
 	try {
 		const run = (env) => JSON.parse(execFileSync('sh', [ENGINE, 'diag'], {
 			encoding: 'utf8',
@@ -278,7 +278,7 @@ test('引擎：speed_mode 优先于旧双开关，merge_cfg 输出运行态摘�
 		assert.equal(st.dns_configured, 1);
 		assert.equal(st.dns_last_rc, 0);
 		assert.equal(st.sentinel_enabled, 1);
-		assert.equal(st.sentinel_state, '0 3 3');
+		assert.equal(st.sentinel_state, '2026-12-20T15:00:59+0800 ok 3/3 0');
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

@@ -343,4 +343,70 @@ test('ipNode：IPv4 拆成四段等宽节点，复制文本无补零无空格', 
 
 	const css = fs.readFileSync(path.join(root, 'luci-app-cf-ipcheck/view-src/style/00-app.css'), 'utf8');
 	assert.match(css, /\.cfp \.ip-v4\s*\{[\s\S]*?grid-template-columns:\s*3ch auto 3ch auto 3ch auto 3ch;/);
+	assert.match(css, /\.cfp \.ip-v4\s*\{[\s\S]*?justify-self:\s*start;/);
+	assert.match(css, /\.cfp \.ip-v4\s*\{[\s\S]*?width:\s*max-content;/);
+});
+
+test('sentinelInfo：解析引擎 4 字段 sentinel.state 与旧格式', () => {
+	const tip = '定时抽查当前在用的前 3 个 IP，连续 2 次全不通会自动重测换 IP';
+	assert.deepEqual(CFI.sem.sentinelInfo('2026-12-20T15:00:59+0800 ok 3/3 0'), {
+		state: 'ok', ok: true, tone: 'ok', text: '在线监测：当前 3/3 个 IP 畅通 · 15:00', tag: '在线监测正常', tip
+	});
+	assert.deepEqual(CFI.sem.sentinelInfo('2026-12-20T15:00:59+0800 degraded 0/3 1'), {
+		state: 'degraded', ok: false, tone: 'warn', text: '在线监测：在用 IP 不可达（第 1/2 次，满 2 次自动重测） · 15:00', tag: '监测异常 1/2', tip
+	});
+	assert.deepEqual(CFI.sem.sentinelInfo('2026-12-20T15:00:59+0800 triggered 0/3 0'), {
+		state: 'triggered', ok: false, tone: 'warn', text: '在线监测：在用 IP 失效，已自动触发重测 · 15:00', tag: '已自动触发重测', tip
+	});
+	assert.deepEqual(CFI.sem.sentinelInfo(''), {
+		state: 'idle', ok: false, tone: 'dim', text: '在线监测：已开启，等待首次抽查', tag: '', tip
+	});
+	assert.deepEqual(CFI.sem.sentinelInfo('0 3 3'), {
+		state: 'ok', ok: true, tone: 'ok', text: '在线监测：当前 IP 畅通', tag: '在线监测正常', tip
+	});
+	const bad = CFI.sem.sentinelInfo('2026-12-20T15:00:59+0800 weird');
+	assert.equal(bad.ok, false);
+	assert.equal(bad.tone, 'dim');
+	assert.equal(bad.tag, '');
+	assert.equal(bad.text, '在线监测：状态未知');
+	assert.ok(bad.tip);
+	assert.doesNotMatch(bad.text, /2026-12-20/);
+});
+
+test('duration：秒数转中文分秒格式', () => {
+	assert.equal(CFI.fmt.duration(45), '45 秒');
+	assert.equal(CFI.fmt.duration(60), '1 分');
+	assert.equal(CFI.fmt.duration(492), '8 分 12 秒');
+	assert.equal(CFI.fmt.duration(null), '—');
+	assert.equal(CFI.fmt.duration(-1), '—');
+});
+
+test('dnsInfo：空值不误报正常，rc=6 识别为部分完成，失败带悬停说明', () => {
+	assert.equal(CFI.sem.dnsInfo({}).state, 'idle');
+	assert.equal(CFI.sem.dnsInfo({ dns_last_rc: null, dns_last_at: '' }).state, 'idle');
+	assert.equal(CFI.sem.dnsInfo({ dns_last_rc: '', dns_last_at: '' }).state, 'idle');
+	const ok = CFI.sem.dnsInfo({ dns_last_rc: 0, dns_last_at: '2026-12-20T15:01:40+0800', dns_last_msg: 'ok' });
+	assert.equal(ok.state, 'ok');
+	assert.equal(ok.ok, true);
+	assert.equal(ok.tag, 'DNS 已同步');
+	const part = CFI.sem.dnsInfo({ dns_last_rc: 6, dns_last_at: '2026-12-20T15:01:40+0800', dns_last_msg: '1 条失败' });
+	assert.equal(part.state, 'partial');
+	assert.equal(part.ok, false);
+	assert.equal(part.tag, 'DNS 部分同步');
+	assert.match(part.runText, /部分完成/);
+	assert.match(part.setText, /1 条失败/);
+	const fail = CFI.sem.dnsInfo({ dns_last_rc: 1, dns_last_at: '2026-12-20T15:01:40+0800', dns_last_msg: '令牌无效' });
+	assert.equal(fail.state, 'fail');
+	assert.equal(fail.tag, 'DNS 同步异常');
+	assert.equal(fail.tip, '令牌无效');
+});
+
+test('errKindName 与刷新指纹：transport 翻译为中文，src_bad 进 roundKey/logsKey', () => {
+	assert.equal(CFI.sem.errKindName('transport'), '传输失败');
+	const r0 = CFI.store.roundKey({ state: 'done', src_bad: 0 });
+	const r1 = CFI.store.roundKey({ state: 'done', src_bad: 2 });
+	assert.notEqual(r0, r1, 'src_bad 变化应触发运行页健康条重绘');
+	const l0 = CFI.store.logsKey({ status: { src_bad: 0 }, logs: { state: 'ok', text: 'a' } }, {});
+	const l1 = CFI.store.logsKey({ status: { src_bad: 1 }, logs: { state: 'ok', text: 'a' } }, {});
+	assert.notEqual(l0, l1, 'src_bad 变化应触发日志页提醒条重绘');
 });

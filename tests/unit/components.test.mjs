@@ -411,6 +411,16 @@ test('日志：850 行进 DOM 只保留 600 行，最早的行被摘掉', () => 
 	assert.equal(lv.box.childNodes.length, 600);
 	assert.match(lv.box.childNodes[0].textContent, /l849/, '最新的在最上面');
 	assert.match(lv.box.childNodes[599].textContent, /l250/, '应保留最后 600 行');
+	lv.setFull(true);
+	assert.match(lv.box.className, /\bis-full\b/, '完整时刻应加 is-full');
+	lv.setFilter('warn');
+	lv.setPaused(true);
+	assert.match(lv.box.className, /\bis-full\b/, '切过滤与暂停时保留 is-full');
+	assert.match(lv.box.className, /\bpaused\b/);
+	assert.match(lv.box.className, /\bf-warn\b/);
+	const css = fs.readFileSync(path.join(root, 'luci-app-cf-ipcheck/view-src/style/00-app.css'), 'utf8');
+	assert.match(css, /\.cfp \.logbox\.is-full \.lts\s*\{/);
+	assert.match(css, /\.cfp \.cfp-dns-bar\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test('日志：关闭跟随后不自动回顶；重新打开立刻回到最新', () => {

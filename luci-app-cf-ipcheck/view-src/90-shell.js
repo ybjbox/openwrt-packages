@@ -364,7 +364,7 @@
 				flash(ok ? 'ok' : 'warn', title, msg || CFI.T('看「日志」里的最后一行。'));
 				refresh();
 			}, function () {
-				flash('bad', CFI.T('写 DNS 没有回应'), CFI.T('先在设置里打开「DNS 同步」并保存。'));
+				flash('bad', CFI.T('写 DNS 没有回应'), CFI.T('先在设置里打开「同步到 Cloudflare DNS」并保存。'));
 				refresh();
 			});
 		}
@@ -720,7 +720,7 @@
 			if (nb) {
 				var ng = Number(st.src_gone) || 0;
 				srcWord.textContent = CFI.T('%s 条源异常').format(String(nb));
-				srcChip.title = CFI.T('%s 条社区源没有结果%s。点这里去诊断页查看。').format(
+				srcChip.title = CFI.T('%s 条社区源没有结果%s。点这里去「IP 来源与诊断」查看。').format(
 					String(nb), ng > 0 ? CFI.T('，其中 %s 条已 404').format(String(ng)) : '');
 			}
 				var line = scheduleLine(st);

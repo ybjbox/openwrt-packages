@@ -134,7 +134,8 @@
 			st.published === false ? 0 : 1,
 			JSON.stringify(st.counts || {}), st.started, st.finished, st.domains,
 			st.cfg_domains, st.dns_sync, st.dns_last_rc, st.dns_last_at, st.dns_last_msg,
-			st.sentinel_enabled, st.sentinel_state,
+			st.sentinel_enabled, st.sentinel_state, st.src_bad || 0,
+			st.probe_metric || '', st.speed_unit || '',
 			Math.floor((st.staleFor || 0) / 10) ].join('|');
 	}
 
@@ -173,7 +174,7 @@
 		   尾部所以能覆盖，但日志中段被替换、首尾恰好不变时页面会停在旧内容。 */
 		return [ lg.state || '', text.length, text.slice(0, 40), text.slice(-60),
 			opts.logFilter || 'all', opts.logPaused ? 1 : 0, opts.logFull ? 1 : 0,
-			opts.logAuto ? 1 : 0 ].join('|');
+			opts.logAuto ? 1 : 0, Number((st.status || {}).src_bad) || 0 ].join('|');
 	}
 
 	function setKey(st) {
