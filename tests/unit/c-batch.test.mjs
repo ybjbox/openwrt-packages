@@ -138,7 +138,7 @@ test('r234 面向用户的文案不带行话', () => {
 			assert.ok(!/rpcd|ACL|JSON 解析|合法 JSON/.test(s), name + ' 的用户文案还带行话: ' + s);
 	}
 	assert.ok(LOGS.includes('读不到日志：先确认插件正常'), '日志错误提示没改');
-	assert.ok(SHELL.includes('先在设置里打开「DNS 同步」并保存。'), 'dns_sync 提示没改成大白话');
+	assert.ok(SHELL.includes('先在设置里打开「同步到 Cloudflare DNS」并保存。'), 'dns_sync 提示没改成大白话');
 	/* 阶段名「写产物」→「保存结果」 */
 	assert.ok(UI.includes("label: CFI.T('保存结果')") && !UI.includes("CFI.T('写产物')"), '阶段名没改');
 });
