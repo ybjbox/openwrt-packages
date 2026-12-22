@@ -28,9 +28,10 @@
 #   · 令牌只进 Authorization 头，任何时候都不打印、不写日志；
 #   · --dry-run 把 Authorization 打码后打印计划，不联网；
 #   · 单请求与总耗时都有上限（页面按钮走 rpcd，有 30 秒平台级上限）：
-#     单请求 6 秒，GET 任意失败重试一次；POST/DELETE 只在连接阶段失败
-#     （curl 6/7/35，请求还没发出）时重试一次；响应丢了则回读对账，
-#     不盲目重放，避免多出重复 A 记录；
+#     手动路径总预算 25 秒（连接 3 秒、单请求 6 秒）；后台自动收尾不受 rpcd 限制，
+#     总预算 180 秒（连接 6 秒、单请求 10 秒），覆盖多目标与晚高峰代理抖动。
+#     GET 任意失败重试一次；POST/DELETE 只在连接阶段失败（curl 6/7/35，请求还没发出）
+#     时重试一次；响应丢了则回读对账，不盲目重放，避免多出重复 A 记录；
 #   · 任何失败都只追加一行日志，不做跨目标的回滚（避免覆盖他人改动）；
 #   · 写的时候**先加后删**：新增成功之后才删多余的旧记录。反过来（先删后加）一旦
 #     新增失败，解析就会少几条甚至空掉 —— 那是"把网站写挂"，比多留一条旧 IP 严重得多；
@@ -65,11 +66,17 @@ MARK='cf-ipcheck'          # 写进记录 comment 的标记，也是「这是本
 COMMENT="$MARK"
 MAX_COUNT=10               # 单个记录名最多挂几条 A 记录
 # 两条路径的上限不一样：页面按钮经 rpcd 调用，平台级 30 秒；自动收尾由 daemon
-# 拉起，不受这个限制。给慢代理留余量，但手动路径仍要留 5 秒收尾。
+# 拉起，不受这个限制。给多目标（如 6 域名 20+ 条记录）与晚高峰慢代理留足余量，
+# 但手动路径仍要严控在 25 秒内留 5 秒收尾。
 BUDGET_MANUAL=25
-BUDGET_AUTO=90             # 4 个目标 + 代理抖动的余量；手动仍受 rpcd 30s 限制
+BUDGET_AUTO=180
 BUDGET=$BUDGET_MANUAL
-REQ_TIMEOUT=6              # 单请求超时（秒）。实测代理路径 1.0–3.3s，4s 太紧
+CONNECT_TIMEOUT_MANUAL=3
+CONNECT_TIMEOUT_AUTO=6     # 晚高峰代理建连偶发超过 3s；自动路径放宽到 6s
+CONNECT_TIMEOUT=$CONNECT_TIMEOUT_MANUAL
+REQ_TIMEOUT_MANUAL=6       # 手动单请求超时（秒）；受 rpcd 30s 限制保持紧凑
+REQ_TIMEOUT_AUTO=10        # 自动收尾单请求超时（秒）；覆盖晚高峰 Cloudflare API 慢响应
+REQ_TIMEOUT=$REQ_TIMEOUT_MANUAL
 REQ_TRIES=2                # GET 任意失败 / 写请求连接阶段失败时，最多试 2 次
 
 RUN_DIR="${CFIP_RUN_DIR:-/tmp/cf-ipcheck}"
@@ -125,8 +132,12 @@ while [ $# -gt 0 ]; do
 done
 
 # --manual / --force 是页面按钮和 ssh 手工路径，可能落在 rpcd 的 30 秒里；
-# 无参数（自动收尾）由 daemon 拉起，预算可以放宽，把多目标/清理跑完。
-[ "$SKIP_GATE" = 1 ] || BUDGET=$BUDGET_AUTO
+# 无参数（自动收尾）由 daemon 拉起，预算与单请求超时都可以放宽，把多目标/清理跑完。
+if [ "$SKIP_GATE" != 1 ]; then
+	BUDGET=$BUDGET_AUTO
+	CONNECT_TIMEOUT=$CONNECT_TIMEOUT_AUTO
+	REQ_TIMEOUT=$REQ_TIMEOUT_AUTO
+fi
 
 # ---------------------------------------------------------------- 基础工具
 # find_bin / valid_ip4 / now_iso 与引擎共用 lib.sh（就在本文件旁边）。
@@ -405,10 +416,10 @@ auth_cfg() {
 
 api() {
 	# $1 = GET|POST|PATCH|DELETE, $2 = 路径, $3 = body（GET/DELETE 时省略）
-	# 超时与预算：手动按钮受 rpcd 30 秒硬上限约束，自动收尾没有。单请求 6 秒
-	# 覆盖实测 1.0–3.3 秒的代理抖动；GET 是只读的，任意失败后再试一次。写请求
-	# 只在连接阶段失败（curl 6/7/35，HTTP 请求还没发出）时重试；响应丢了不等于
-	# 没执行，交给调用方回读对账，避免一次重放多出重复 A 记录。
+	# 超时与预算：手动按钮受 rpcd 30 秒硬上限约束（连接 3s / 单请求 6s），
+	# 自动收尾由 daemon 拉起，放宽到连接 6s / 单请求 10s / 总预算 180s 以覆盖晚高峰。
+	# GET 是只读的，任意失败后再试一次。写请求只在连接阶段失败（curl 6/7/35，HTTP 请求
+	# 还没发出）时重试；响应丢了不等于没执行，交给调用方回读对账，避免一次重放多出重复 A 记录。
 	# stderr 收进文件：失败时把 curl 退出码、耗时和原因写进日志，不再只写“网络”。
 	_m=$1; _p=$2; _body=${3:-}
 	_attempt=1
@@ -416,11 +427,11 @@ api() {
 	while :; do
 		_t0=$(date +%s)
 		if [ -n "$_body" ]; then
-			_out=$(auth_cfg | "$CURL" -4 -sS -K - --connect-timeout 3 --max-time "$REQ_TIMEOUT" -X "$_m" \
+			_out=$(auth_cfg | "$CURL" -4 -sS -K - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQ_TIMEOUT" -X "$_m" \
 				-H 'Content-Type: application/json' \
 				--data "$_body" "$API$_p" 2>"$_errf")
 		else
-			_out=$(auth_cfg | "$CURL" -4 -sS -K - --connect-timeout 3 --max-time "$REQ_TIMEOUT" -X "$_m" "$API$_p" 2>"$_errf")
+			_out=$(auth_cfg | "$CURL" -4 -sS -K - --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQ_TIMEOUT" -X "$_m" "$API$_p" 2>"$_errf")
 		fi
 		_rc=$?
 		_secs=$(( $(date +%s) - _t0 ))

@@ -87,8 +87,13 @@ test('P2-3 & P2-4 诊断、ucode 退出码、verify_stats 通用偶数中位数�
 	assert.match(dg, /dns\.state/, 'do_diag 应读取 dns.state');
 	assert.match(dg, /"dns_last_rc":/, 'do_diag 应输出 dns_last_rc');
 
-	// L-3 & C-3: apply-dns.sh -4 --connect-timeout 3 + dns.state
-	assert.match(DNS, /"\$CURL" -4 -sS -K - --connect-timeout 3 --max-time "\$REQ_TIMEOUT"/, 'apply-dns api() 应强制 -4 与 --connect-timeout 3');
+	// L-3 & C-3: apply-dns.sh -4 --connect-timeout "$CONNECT_TIMEOUT"（手动 3s / 自动 6s）+ dns.state
+	assert.match(DNS, /"\$CURL" -4 -sS -K - --connect-timeout "\$CONNECT_TIMEOUT" --max-time "\$REQ_TIMEOUT"/, 'apply-dns api() 应强制 -4 与 --connect-timeout "$CONNECT_TIMEOUT"');
+	assert.match(DNS, /BUDGET_AUTO=180/, 'apply-dns 自动同步总预算应为 180s');
+	assert.match(DNS, /CONNECT_TIMEOUT_MANUAL=3/, 'apply-dns 手动连接超时应为 3s');
+	assert.match(DNS, /CONNECT_TIMEOUT_AUTO=6/, 'apply-dns 自动连接超时应为 6s');
+	assert.match(DNS, /REQ_TIMEOUT_MANUAL=6/, 'apply-dns 手动单请求超时应为 6s');
+	assert.match(DNS, /REQ_TIMEOUT_AUTO=10/, 'apply-dns 自动单请求超时应为 10s');
 	assert.match(DNS, /\$RUN_DIR\/dns\.state/, 'apply-dns 应持久化 dns.state');
 
 	// I-8: ucode 捕获 h.close() 退出码
