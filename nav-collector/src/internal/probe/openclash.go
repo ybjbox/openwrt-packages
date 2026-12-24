@@ -18,6 +18,12 @@ import (
 	"nav/collector/internal/metrics"
 )
 
+const (
+	clashVersionTTL = 10 * time.Minute
+	clashRulesTTL   = 60 * time.Second
+	clashProxiesTTL = 45 * time.Second
+)
+
 type ClashProbe struct {
 	cfg    config.DeviceConfig
 	client *http.Client
@@ -27,8 +33,12 @@ type ClashProbe struct {
 	prevAt           time.Time
 	spark            []float64
 
-	rulesCount int
-	rulesAt    time.Time
+	versionStr   string
+	versionAt    time.Time
+	rulesCount   int
+	rulesAt      time.Time
+	proxiesCache map[string]clashProxyEntry
+	proxiesAt    time.Time
 }
 
 func NewClash(cfg config.DeviceConfig) *ClashProbe {
@@ -36,7 +46,12 @@ func NewClash(cfg config.DeviceConfig) *ClashProbe {
 	if timeout <= 0 {
 		timeout = 8 * time.Second
 	}
-	return &ClashProbe{cfg: cfg, client: &http.Client{Timeout: timeout}}
+	tr := &http.Transport{
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	return &ClashProbe{cfg: cfg, client: &http.Client{Timeout: timeout, Transport: tr}}
 }
 
 func (p *ClashProbe) get(path string, out any) error {
@@ -79,9 +94,9 @@ type clashVersionResp struct {
 }
 
 type clashConnectionsResp struct {
-	DownloadTotal float64           `json:"downloadTotal"`
-	UploadTotal   float64           `json:"uploadTotal"`
-	Connections   []json.RawMessage `json:"connections"`
+	DownloadTotal float64    `json:"downloadTotal"`
+	UploadTotal   float64    `json:"uploadTotal"`
+	Connections   []struct{} `json:"connections"`
 }
 
 type clashMemoryResp struct {
@@ -93,7 +108,7 @@ type clashConfigsResp struct {
 }
 
 type clashRulesResp struct {
-	Rules []json.RawMessage `json:"rules"`
+	Rules []struct{} `json:"rules"`
 }
 
 type clashDelayPoint struct {
@@ -245,22 +260,21 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 		Status: "online",
 	}
 
-	var ver clashVersionResp
-	if err := p.get("/version", &ver); err != nil {
-		return nil, err
-	}
-	if ver.Version != "" {
-		s.Version = ver.Version
-	}
-
 	var conns clashConnectionsResp
 	if err := p.get("/connections", &conns); err != nil {
+		// 核心离线或重启：清空慢变缓存，恢复后立即重新拉取版本/规则/节点
+		p.mu.Lock()
+		p.versionAt = time.Time{}
+		p.rulesAt = time.Time{}
+		p.proxiesAt = time.Time{}
+		p.mu.Unlock()
 		return nil, err
 	}
 	s.Connections = len(conns.Connections)
 	down := conns.DownloadTotal
 	up := conns.UploadTotal
 	now := time.Now()
+
 	p.mu.Lock()
 	{
 		prevAt := p.prevAt
@@ -285,7 +299,27 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 			}
 		}
 	}
+	needVer := p.versionAt.IsZero() || now.Sub(p.versionAt) >= clashVersionTTL
+	cachedVer := p.versionStr
+	needRules := p.rulesAt.IsZero() || now.Sub(p.rulesAt) >= clashRulesTTL
+	cachedRules := p.rulesCount
+	needProxies := p.proxiesAt.IsZero() || now.Sub(p.proxiesAt) >= clashProxiesTTL
+	cachedProxies := p.proxiesCache
 	p.mu.Unlock()
+
+	if needVer {
+		var ver clashVersionResp
+		if err := p.get("/version", &ver); err == nil {
+			cachedVer = ver.Version
+			p.mu.Lock()
+			p.versionStr = cachedVer
+			p.versionAt = now
+			p.mu.Unlock()
+		}
+	}
+	if cachedVer != "" {
+		s.Version = cachedVer
+	}
 
 	var mem clashMemoryResp
 	if err := p.get("/memory", &mem); err == nil && mem.Inuse > 0 {
@@ -297,10 +331,6 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 		s.ProxyMode = strings.ToLower(strings.TrimSpace(cfgs.Mode))
 	}
 
-	p.mu.Lock()
-	needRules := p.rulesAt.IsZero() || now.Sub(p.rulesAt) >= 60*time.Second
-	cachedRules := p.rulesCount
-	p.mu.Unlock()
 	if needRules {
 		var rules clashRulesResp
 		if err := p.get("/rules", &rules); err == nil {
@@ -315,14 +345,27 @@ func (p *ClashProbe) Collect() (*metrics.DeviceSample, error) {
 		s.ProxyRules = cachedRules
 	}
 
-	var proxies clashProxiesResp
-	if err := p.get("/proxies", &proxies); err == nil && len(proxies.Proxies) > 0 {
-		node, delay := resolveActiveProxy(s.ProxyMode, proxies.Proxies)
-		if node != "" {
-			s.ProxyNode = node
+	if s.ProxyMode == "direct" {
+		s.ProxyNode = "DIRECT"
+	} else {
+		if needProxies || len(cachedProxies) == 0 {
+			var proxies clashProxiesResp
+			if err := p.get("/proxies", &proxies); err == nil && len(proxies.Proxies) > 0 {
+				cachedProxies = proxies.Proxies
+				p.mu.Lock()
+				p.proxiesCache = cachedProxies
+				p.proxiesAt = now
+				p.mu.Unlock()
+			}
 		}
-		if delay > 0 {
-			s.ProxyDelayMs = delay
+		if len(cachedProxies) > 0 {
+			node, delay := resolveActiveProxy(s.ProxyMode, cachedProxies)
+			if node != "" {
+				s.ProxyNode = node
+			}
+			if delay > 0 {
+				s.ProxyDelayMs = delay
+			}
 		}
 	}
 

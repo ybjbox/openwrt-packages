@@ -23,11 +23,9 @@ type LocalProbe struct {
 	mu  sync.Mutex
 
 	// CPU 差分
-	prevCPUStat   *cpuStat
-	prevNetStat   map[string]*netStat
-	prevNetAt     time.Time
-	spark         []float64
-	lastCPUStat   *cpuStat // 供首次采样的回退
+	prevCPUStat *cpuStat
+	prevNetStat map[string]*netStat
+	spark       []float64
 }
 
 type cpuStat struct {
@@ -36,6 +34,7 @@ type cpuStat struct {
 
 type netStat struct {
 	rx, tx uint64
+	at     time.Time
 }
 
 func NewLocal(cfg config.SelfConfig) *LocalProbe {
@@ -177,22 +176,7 @@ func readNet(hostProc string, want string) map[string]*netStat {
 }
 
 func readTemp(hostSys string) float64 {
-	if hostSys == "" {
-		return 0
-	}
-	zones, _ := filepath.Glob(filepath.Join(hostSys, "class", "thermal", "thermal_zone*", "temp"))
-	var max float64
-	for _, z := range zones {
-		b, err := os.ReadFile(z)
-		if err != nil {
-			continue
-		}
-		v, _ := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-		if v/1000 > max {
-			max = v / 1000
-		}
-	}
-	return max
+	return readTempFromSys(hostSys)
 }
 
 func statfsPct(path string) (pct float64, totalGB float64, err error) {
@@ -246,22 +230,41 @@ func (p *LocalProbe) Collect() *metrics.DeviceSample {
 		}
 	}
 
-	// 流量（差分速率）
+	// 流量（差分速率；支持 traffic_iface=auto 自动识别 WAN 口）
 	now := time.Now()
-	net := readNet(p.cfg.HostProc, p.cfg.TrafficIface)
-	var iface string
-	var rx, tx uint64
-	names := make([]string, 0, len(net))
-	for n := range net {
-		names = append(names, n)
+	wantIface := strings.TrimSpace(p.cfg.TrafficIface)
+	autoIface := wantIface == "" || strings.EqualFold(wantIface, "auto")
+	filterIface := wantIface
+	if autoIface {
+		filterIface = ""
 	}
-	sort.Strings(names)
-	if len(names) > 0 {
-		iface = names[0]
-		ns := net[iface]
-		rx, tx = ns.rx, ns.tx
-		if prev, ok := p.prevNetStat[iface]; ok && p.prevNetAt.Before(now) {
-			dt := now.Sub(p.prevNetAt).Seconds()
+	netMap := readNet(p.cfg.HostProc, filterIface)
+	var iface string
+	if autoIface {
+		var l3Dev, dev string
+		if p.cfg.Kind == "router" || p.cfg.Fwx {
+			_, _, l3Dev, dev = cachedWanInterfaceStatus()
+		}
+		totals := make(map[string]uint64, len(netMap))
+		for n, ns := range netMap {
+			totals[n] = ns.rx + ns.tx
+		}
+		iface = pickAutoTrafficIface(totals, l3Dev, dev)
+	} else {
+		names := make([]string, 0, len(netMap))
+		for n := range netMap {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		if len(names) > 0 {
+			iface = names[0]
+		}
+	}
+	if iface != "" {
+		ns := netMap[iface]
+		rx, tx := ns.rx, ns.tx
+		if prev, ok := p.prevNetStat[iface]; ok && !prev.at.IsZero() && prev.at.Before(now) {
+			dt := now.Sub(prev.at).Seconds()
 			if rx >= prev.rx && tx >= prev.tx && dt > 0.5 {
 				s.Traffic = &metrics.TrafficInfo{
 					Iface:   iface,
@@ -277,8 +280,7 @@ func (p *LocalProbe) Collect() *metrics.DeviceSample {
 				s.Spark = append([]float64(nil), p.spark...)
 			}
 		}
-		p.prevNetStat[iface] = &netStat{rx: rx, tx: tx}
-		p.prevNetAt = now
+		p.prevNetStat[iface] = &netStat{rx: rx, tx: tx, at: now}
 	}
 
 	return s

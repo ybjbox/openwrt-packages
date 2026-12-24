@@ -112,3 +112,83 @@ func TestPusherBacklogOrderPartialFlushAndConfigVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPusherExponentialBackoffAndPruneExpired(t *testing.T) {
+	var loginHits, ingestHits int
+	var mu sync.Mutex
+	loginStatus := http.StatusUnauthorized
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/collector/login":
+			loginHits++
+			if loginStatus != http.StatusOK {
+				w.WriteHeader(loginStatus)
+				_, _ = w.Write([]byte(`{"error":"bad credentials"}`))
+				return
+			}
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"token":"tok","expires_in":3600}`))
+		case "/api/ingest":
+			ingestHits++
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"config_version":5}`))
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	p := New(config.PushConfig{
+		URL:      srv.URL + "/api/ingest",
+		Username: "admin",
+		Password: "wrong",
+		Source:   "router",
+		Interval: 15 * time.Second,
+		Timeout:  3 * time.Second,
+	})
+	p.now = func() time.Time { return now }
+
+	mkSnap := func(ts int64) *metrics.Snapshot {
+		return &metrics.Snapshot{TS: ts, Source: "router", Devices: []metrics.DeviceSample{}, Services: []metrics.ServiceStatus{}, Alerts: []metrics.Alert{}}
+	}
+
+	// 1. 401 认证失败应立即退避 60s，15s 后不会重复撞 /api/collector/login
+	p.Send(mkSnap(100))
+	now = now.Add(15 * time.Second)
+	p.Send(mkSnap(200))
+	now = now.Add(15 * time.Second)
+	p.Send(mkSnap(300))
+
+	mu.Lock()
+	gotLogins := loginHits
+	mu.Unlock()
+	if gotLogins != 1 {
+		t.Fatalf("expected 401 backoff to avoid hammering login (want 1 hit, got %d)", gotLogins)
+	}
+	st := p.Status.Snapshot("test")
+	if st.Connected || st.Backlog != 3 || st.NextRetryAt == 0 {
+		t.Fatalf("unexpected backoff status: %+v", st)
+	}
+
+	// 2. 超过 5 分钟后重试并恢复：陈旧积压应被清理，仅推送新快照
+	mu.Lock()
+	loginStatus = http.StatusOK
+	mu.Unlock()
+	now = now.Add(6 * time.Minute)
+	ver := p.Send(mkSnap(400))
+	if ver != 5 {
+		t.Fatalf("expected recovery config_version=5, got %v", ver)
+	}
+	mu.Lock()
+	gotIngests := ingestHits
+	mu.Unlock()
+	if gotIngests != 1 {
+		t.Fatalf("expected expired backlog (>5m) pruned before replay, got %d ingest calls", gotIngests)
+	}
+	st2 := p.Status.Snapshot("test")
+	if !st2.Connected || st2.Backlog != 0 || st2.NextRetryAt != 0 {
+		t.Fatalf("expected clean recovered status, got %+v", st2)
+	}
+}

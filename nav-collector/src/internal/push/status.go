@@ -1,4 +1,4 @@
-/* 推送状态追踪（供插件本地配置页展示 Cloudflare 连接状态） */
+/* 推送状态追踪（供运行时状态文件与 LuCI 后台展示 Cloudflare 连接状态） */
 package push
 
 import (
@@ -14,6 +14,8 @@ type Status struct {
 	ConsecutiveFails int
 	TotalOK          uint64
 	TotalFail        uint64
+	Backlog          int
+	NextRetryAt      time.Time
 }
 
 func (s *Status) RecordOK() {
@@ -24,6 +26,7 @@ func (s *Status) RecordOK() {
 	s.LastOKAt = now
 	s.LastError = ""
 	s.ConsecutiveFails = 0
+	s.NextRetryAt = time.Time{}
 	s.TotalOK++
 }
 
@@ -36,6 +39,18 @@ func (s *Status) RecordFail(errMsg string) {
 	s.TotalFail++
 }
 
+func (s *Status) SetBacklog(n int) {
+	s.mu.Lock()
+	s.Backlog = n
+	s.mu.Unlock()
+}
+
+func (s *Status) SetNextRetryAt(t time.Time) {
+	s.mu.Lock()
+	s.NextRetryAt = t
+	s.mu.Unlock()
+}
+
 type StatusSnapshot struct {
 	Version          string `json:"version"`
 	LastAttemptAt    int64  `json:"last_attempt_at,omitempty"` // unix ms
@@ -44,7 +59,9 @@ type StatusSnapshot struct {
 	ConsecutiveFails int    `json:"consecutive_fails"`
 	TotalOK          uint64 `json:"total_ok"`
 	TotalFail        uint64 `json:"total_fail"`
-	Connected        bool   `json:"connected"` // 最近一次推送是否成功
+	Backlog          int    `json:"backlog"`
+	NextRetryAt      int64  `json:"next_retry_at,omitempty"` // unix ms
+	Connected        bool   `json:"connected"`               // 最近一次推送是否成功
 }
 
 func (s *Status) Snapshot(version string) StatusSnapshot {
@@ -58,6 +75,8 @@ func (s *Status) Snapshot(version string) StatusSnapshot {
 		ConsecutiveFails: s.ConsecutiveFails,
 		TotalOK:          s.TotalOK,
 		TotalFail:        s.TotalFail,
+		Backlog:          s.Backlog,
+		NextRetryAt:      timeToMs(s.NextRetryAt),
 		Connected:        !s.LastOKAt.IsZero() && (s.LastError == "" || s.LastOKAt.After(s.LastAttemptAt)) && s.ConsecutiveFails == 0,
 	}
 }

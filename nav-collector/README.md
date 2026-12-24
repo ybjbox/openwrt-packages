@@ -8,15 +8,15 @@
 | 独立 ipk | 本目录 + OpenWrt SDK | `make package/nav-collector/compile` |
 
 ## 目录
-- `src/`：完整 Go module（cmd/collector + internal 探针/告警/通知/推送/UI），`go.mod` 模块名 `nav/collector`
-- `files/`：UCI 默认配置 `config`、procd 脚本 `nav.init`、LuCI 配置页三件套（`nav-menu.json`/`nav.acl`/`luci-nav.js`）
-- `Makefile`：OpenWrt 包定义（依赖 `luci-base` + packages feed 的 golang；`GO_PKG_INSTALL_ALL:=1` 因 `//go:embed page.html`）
+- `src/`：完整 Go module（cmd/collector + internal 探针/告警/通知/推送），`go.mod` 模块名 `nav/collector`
+- `files/`：UCI 默认配置 `config`、procd 脚本 `nav.init`、LuCI 套件（`nav-menu.json`/`luci.nav` rpcd ucode 插件/`nav.acl`/`luci-nav.js`）
+- `Makefile`：OpenWrt 包定义（依赖 `luci-base` + `rpcd-mod-ucode` + packages feed 的 golang）
 
 > NAS 指标由路由器插件经 SSH 只读回采（NAS 零安装），不需要也不提供 NAS Docker 形态。
 
-## 配置
-- UCI：`/etc/config/nav`（路由器的 `uci` 或 LuCI 后台「服务 → NAV 采集器」）
-- 本地配置页：`http://<路由器IP>:12900/`（仅 LAN，需设置 `nav.ui.password`）
+## 配置与监控
+- 唯一配置与运行状态入口：LuCI 后台「服务 → NAV 采集器」（直接读写 `/etc/config/nav`，通过 `rpcd` 读取 `/var/run/nav/status.json` 展示实时推送状态、脱敏出口 IP、各探针健康与探活统计，并支持一键测试推送、查看日志与生成/复制 NAS SSH 公钥）
+- 纯出站 HTTPS：已移除旧版 `:12900` 本地状态页，路由器零入站监听端口
 - 推送地址正式值：`https://nav.403333.xyz/api/ingest`
 
 ## 契约（ingest JSON，两仓库必须一致）

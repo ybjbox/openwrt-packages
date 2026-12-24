@@ -1,6 +1,6 @@
-/* NAV 采集器：本机指标 + 设备探针 + 服务探活 + 告警 + 云端推送
+/* NAV 采集器：路由器本机指标 + 设备探针（OpenClash / NAS SSH）+ 服务探活 + 告警 + 云端推送
  *
- * 典型部署：飞牛 NAS Docker，只读挂载宿主 /proc、/sys 与数据卷，仅出站访问云端。
+ * 部署形态：OpenWrt 路由器插件，仅出站 HTTPS（零监听端口），运行状态原子写入 status.json 供 LuCI 展示。
  */
 package main
 
@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -27,13 +28,12 @@ import (
 	"nav/collector/internal/notify"
 	"nav/collector/internal/probe"
 	"nav/collector/internal/push"
-	"nav/collector/internal/ui"
 	"nav/collector/internal/version"
 )
 
 // 云端下发的动态配置（探活目标 + 阈值）
 type remoteConfig struct {
-	ConfigVersion float64          `json:"config_version"`
+	ConfigVersion float64 `json:"config_version"`
 	Checks        []struct {
 		Name         string `json:"name"`
 		Type         string `json:"type"`
@@ -52,24 +52,100 @@ type remoteConfig struct {
 }
 
 func main() {
-	cfgPath := flag.String("config", "/config/config.yaml", "配置文件路径")
-	once := flag.Bool("once", false, "只采集一轮并打印快照 JSON（验证用）")
+	cfgPath := flag.String("config", "/var/run/nav/config.yaml", "配置文件路径")
+	statusPath := flag.String("status-file", os.Getenv("NAV_STATUS_FILE"), "运行时脱敏状态文件路径（供 LuCI 读取）")
+	once := flag.Bool("once", false, "只采集一轮并打印完整快照 JSON（CLI 验证用）")
+	testMode := flag.Bool("test", false, "执行一轮采集与推送并输出脱敏诊断摘要 JSON（供 LuCI 一键测试用）")
+	keygenPath := flag.String("keygen", "", "生成或读取指定路径的 OpenSSH Ed25519 密钥对并输出公钥")
 	flag.Parse()
+
+	if strings.TrimSpace(*keygenPath) != "" {
+		pubLine, _, err := ensureSSHKey(*keygenPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "nav keygen: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(pubLine)
+		return
+	}
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Fatalf("配置加载失败: %v", err)
 	}
 
+	startedAt := time.Now()
 	engine := alert.NewEngine(cfg)
 	notifier := notify.New(&cfg.Alerts)
 	pusher := push.New(cfg.Push)
+	checker := probe.NewChecker(60 * time.Second)
 
 	// 远程动态配置缓存（复用 http.Client，并发防重入）
 	remoteClient := &http.Client{Timeout: 10 * time.Second}
 	var remoteMu sync.Mutex
 	var remote remoteConfig
+	var remoteInfo RemoteInfo
 	var remoteRefreshing atomic.Bool
+
+	var lastSnapMu sync.Mutex
+	var lastSnap *metrics.Snapshot
+
+	setRemoteInfo := func(info RemoteInfo) {
+		remoteMu.Lock()
+		remoteInfo = info
+		remoteMu.Unlock()
+	}
+
+	getRemoteInfo := func() RemoteInfo {
+		remoteMu.Lock()
+		defer remoteMu.Unlock()
+		return remoteInfo
+	}
+
+	flushStatus := func(snap *metrics.Snapshot) {
+		if strings.TrimSpace(*statusPath) == "" {
+			return
+		}
+		if snap != nil {
+			lastSnapMu.Lock()
+			lastSnap = snap
+			lastSnapMu.Unlock()
+		} else {
+			lastSnapMu.Lock()
+			snap = lastSnap
+			lastSnapMu.Unlock()
+		}
+		trafficIface, wanMasked, devs, svcs, alertsCnt := summarizeSnapshot(snap, cfg.Self.ID)
+		if trafficIface == "" {
+			trafficIface = cfg.Self.TrafficIface
+		}
+		now := time.Now()
+		source := cfg.Push.Source
+		if source == "" {
+			source = cfg.Self.ID
+		}
+		st := RuntimeStatus{
+			Version:      version.Version,
+			PID:          os.Getpid(),
+			StartedAt:    startedAt.UnixMilli(),
+			UpdatedAt:    now.UnixMilli(),
+			UptimeMs:     now.Sub(startedAt).Milliseconds(),
+			Source:       source,
+			IntervalSec:  int(cfg.Push.Interval.Seconds()),
+			PushURL:      cfg.Push.URL,
+			AuthMode:     pusher.AuthMode(),
+			TrafficIface: trafficIface,
+			WanIPsMasked: wanMasked,
+			Push:         pusher.Status.Snapshot(version.Version),
+			Remote:       getRemoteInfo(),
+			Devices:      devs,
+			Services:     svcs,
+			AlertsCount:  alertsCnt,
+		}
+		if err := writeStatusFile(*statusPath, st); err != nil {
+			log.Printf("status-file: 写入失败: %v", err)
+		}
+	}
 
 	refreshRemote := func() {
 		if cfg.Push.URL == "" || pusher.AuthMode() == "none" {
@@ -88,7 +164,7 @@ func main() {
 		for attempt := 0; attempt < 2; attempt++ {
 			auth, err := pusher.AuthHeader()
 			if err != nil {
-				ui.SetRemote(ui.RemoteInfo{LastFetchOK: false, LastError: err.Error(), LastFetchAt: time.Now()})
+				setRemoteInfo(RemoteInfo{LastFetchOK: false, LastError: err.Error(), LastFetchAt: time.Now().UnixMilli()})
 				log.Printf("remote-config: 认证失败: %v", err)
 				return
 			}
@@ -99,7 +175,7 @@ func main() {
 			req.Header.Set("authorization", auth)
 			resp, err := remoteClient.Do(req)
 			if err != nil {
-				ui.SetRemote(ui.RemoteInfo{LastFetchOK: false, LastError: err.Error(), LastFetchAt: time.Now()})
+				setRemoteInfo(RemoteInfo{LastFetchOK: false, LastError: err.Error(), LastFetchAt: time.Now().UnixMilli()})
 				log.Printf("remote-config: 拉取失败: %v", err)
 				return
 			}
@@ -135,11 +211,20 @@ func main() {
 						}
 						engine.SetThresholds(nt)
 					}
-					ui.SetRemote(ui.RemoteInfo{ConfigVersion: rc.ConfigVersion, Checks: len(rc.Checks), LastFetchOK: true, LastFetchAt: time.Now()})
+					setRemoteInfo(RemoteInfo{
+						ConfigVersion: rc.ConfigVersion,
+						Checks:        len(rc.Checks),
+						LastFetchOK:   true,
+						LastFetchAt:   time.Now().UnixMilli(),
+					})
 					log.Printf("remote-config: 已更新 (v%v, %d 个探活目标)", rc.ConfigVersion, len(rc.Checks))
 				}
 			} else if resp.StatusCode >= 300 {
-				ui.SetRemote(ui.RemoteInfo{LastFetchOK: false, LastError: fmt.Sprintf("HTTP %d", resp.StatusCode), LastFetchAt: time.Now()})
+				setRemoteInfo(RemoteInfo{
+					LastFetchOK: false,
+					LastError:   fmt.Sprintf("HTTP %d", resp.StatusCode),
+					LastFetchAt: time.Now().UnixMilli(),
+				})
 			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
@@ -159,12 +244,11 @@ func main() {
 
 	// 设备探针（SSH/Ping/ubus/OpenClash）
 	type deviceProbe struct {
-		cfg    config.DeviceConfig
-		ssh    *probe.SSHProbe
-		ping   *probe.PingProbe
-		ubus   *probe.UbusProbe
-		clash  *probe.ClashProbe
-		fails  int
+		cfg   config.DeviceConfig
+		ssh   *probe.SSHProbe
+		ping  *probe.PingProbe
+		ubus  *probe.UbusProbe
+		clash *probe.ClashProbe
 	}
 	devices := make([]deviceProbe, 0, len(cfg.Devices))
 	for _, d := range cfg.Devices {
@@ -196,8 +280,16 @@ func main() {
 			UseUbus:  cfg.Self.Fwx || cfg.Self.Kind == "router",
 		})
 	}
+
+	// 宽带质量 Ping 探测默认关闭，避免周期性 fork ping 子进程；仅在显式开启时启用
+	enableWanQuality := cfg.Self.WanQuality
+	if v := os.Getenv("NAV_WAN_QUALITY"); v != "" {
+		if b, perr := strconv.ParseBool(v); perr == nil {
+			enableWanQuality = b
+		}
+	}
 	var wanQuality *probe.WanQualityProbe
-	if local != nil && (cfg.Self.Kind == "router" || cfg.Self.Fwx) {
+	if enableWanQuality && local != nil && (cfg.Self.Kind == "router" || cfg.Self.Fwx) {
 		wanQuality = probe.NewWanQuality()
 	}
 
@@ -205,19 +297,19 @@ func main() {
 	offlineCount := map[string]int{}
 	logGate := probe.NewLogGate(2*time.Minute, 10*time.Minute)
 
-	collect := func(syncWan bool) *metrics.Snapshot {
+	collect := func(syncRun bool) *metrics.Snapshot {
 		now := time.Now().UnixMilli()
 		source := cfg.Push.Source
 		if source == "" {
 			source = cfg.Self.ID
 		}
-		collectLogs := logGate.ShouldCollect(syncWan)
+		collectLogs := logGate.ShouldCollect(syncRun)
 		if collectLogs {
 			logGate.MarkCollected()
 		}
 		snap := &metrics.Snapshot{TS: now, Source: source, Devices: []metrics.DeviceSample{}, Services: []metrics.ServiceStatus{}}
 		if wanProbe != nil {
-			if syncWan {
+			if syncRun {
 				snap.WanIPs = wanProbe.CollectSync()
 			} else {
 				snap.WanIPs = wanProbe.Collect()
@@ -236,7 +328,7 @@ func main() {
 			if wanQuality != nil {
 				var avgMs float64
 				var lossPtr *float64
-				if syncWan {
+				if syncRun {
 					avgMs, lossPtr = wanQuality.CollectSync()
 				} else {
 					avgMs, lossPtr = wanQuality.Collect()
@@ -307,7 +399,7 @@ func main() {
 		}
 		wg.Wait()
 
-		// 服务探活（云端下发目标；OpenWrt 插件可通过 NAV_CHECKS=0 关闭，职责让渡给 NAS agent）
+		// 服务探活（云端下发目标；正常 60s 复检，异常/慢响应每轮复测，syncRun 时强制全量复测）
 		runChecks := true
 		if v := os.Getenv("NAV_CHECKS"); v != "" {
 			if b, err := strconv.ParseBool(v); err == nil {
@@ -329,7 +421,10 @@ func main() {
 		remoteMu.Unlock()
 		timeout := 5 * time.Second
 		if runChecks {
-			snap.Services = probe.RunChecks(checks, timeout)
+			res := checker.Run(checks, timeout, syncRun)
+			if res != nil {
+				snap.Services = res
+			}
 		} else {
 			snap.Services = []metrics.ServiceStatus{}
 		}
@@ -349,9 +444,36 @@ func main() {
 			notifier.Send(a, true)
 		}
 		if collectLogs {
-			snap.Logs = logGate.FilterChanged(snap.Logs, syncWan)
+			snap.Logs = logGate.FilterChanged(snap.Logs, syncRun)
 		}
 		return snap
+	}
+
+	if *testMode {
+		t0 := time.Now()
+		refreshRemote()
+		snap := collect(true)
+		ver, pushErr := pusher.SendNow(snap)
+		flushStatus(snap)
+		trafficIface, wanMasked, devs, svcs, alertsCnt := summarizeSnapshot(snap, cfg.Self.ID)
+		res := TestOnceResult{
+			OK:            pushErr == nil,
+			ElapsedMs:     time.Since(t0).Milliseconds(),
+			Version:       version.Version,
+			PushOK:        pushErr == nil,
+			ConfigVersion: ver,
+			TrafficIface:  trafficIface,
+			WanIPsMasked:  wanMasked,
+			Devices:       devs,
+			Services:      svcs,
+			AlertsCount:   alertsCnt,
+		}
+		if pushErr != nil {
+			res.PushError = pushErr.Error()
+		}
+		out, _ := json.Marshal(res)
+		fmt.Println(string(out))
+		return
 	}
 
 	if *once {
@@ -359,11 +481,13 @@ func main() {
 		snap := collect(true)
 		out, _ := json.MarshalIndent(snap, "", "  ")
 		fmt.Println(string(out))
-		pusher.Send(snap)
+		_, _ = pusher.SendNow(snap)
+		flushStatus(snap)
 		return
 	}
 
-	log.Printf("NAV 采集器启动：推送 %s（间隔 %s），设备 %d 个", cfg.Push.URL, cfg.Push.Interval, len(devices))
+	log.Printf("NAV 采集器 %s 启动：推送 %s（间隔 %s），设备 %d 个（纯出站模式，无本地监听端口）",
+		version.Version, cfg.Push.URL, cfg.Push.Interval, len(devices))
 	if wanProbe != nil {
 		// 后台预热直连出口 IP 缓存，不阻塞主循环首轮采集
 		wanProbe.Collect()
@@ -372,27 +496,24 @@ func main() {
 		wanQuality.Collect()
 	}
 	refreshRemote()
-	go func() {
-		t := time.NewTicker(10 * time.Minute)
-		defer t.Stop()
-		for range t.C {
-			refreshRemote()
-		}
-	}()
-
-	// 本地配置页（仅局域网）：展示 Cloudflare 连接状态，写回 UCI
-	if cfg.UI.Listen != "" {
-		go func() {
-			err := ui.Serve(cfg, pusher.AuthMode(),
-				func() push.StatusSnapshot { return pusher.Status.Snapshot(version.Version) })
-			if err != nil {
-				log.Printf("配置页启动失败: %v", err)
-			}
-		}()
-	}
+	flushStatus(nil)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				refreshRemote()
+				flushStatus(nil)
+			}
+		}
+	}()
 
 	t := time.NewTicker(cfg.Push.Interval)
 	defer t.Stop()
@@ -403,9 +524,13 @@ func main() {
 			curVer := remote.ConfigVersion
 			remoteMu.Unlock()
 			if ver != curVer {
-				go refreshRemote()
+				go func() {
+					refreshRemote()
+					flushStatus(nil)
+				}()
 			}
 		}
+		flushStatus(snap)
 		select {
 		case <-ctx.Done():
 			log.Println("采集器退出")

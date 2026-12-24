@@ -39,3 +39,31 @@ func TestReportWanIPsDefaultAndExplicitDisable(t *testing.T) {
 		t.Fatalf("expected WanIPsEnabled() false when report_wan_ips: false")
 	}
 }
+
+func TestWanQualityDefaultOffAndLegacyUIIgnored(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "legacy.yaml")
+	content := `push:
+  url: https://nav.403333.xyz/api/ingest
+self:
+  id: router
+  traffic_iface: auto
+ui:
+  listen: ":12900"
+  username: admin
+  password: secret
+`
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("expected legacy yaml with ui section to load cleanly: %v", err)
+	}
+	if cfg.Self.WanQuality {
+		t.Fatalf("expected self.wan_quality false by default")
+	}
+	if cfg.Self.TrafficIface != "auto" {
+		t.Fatalf("expected traffic_iface=auto, got %q", cfg.Self.TrafficIface)
+	}
+}

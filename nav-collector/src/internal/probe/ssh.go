@@ -2,6 +2,7 @@
 package probe
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -30,7 +31,7 @@ grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/
 echo "---DISK---"
 df -PB1 2>/dev/null | awk 'NR>1 && ($6 ~ /^\/vol[0-9]+$/ || $6 == "/") {print $6, $2, $3, $4}'
 echo "---TEMP---"
-cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1
+cat /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input 2>/dev/null | awk '$1 > 0 && $1 < 150000' | sort -n | tail -1
 `
 
 // 只读抓取 NAS（Debian/fnOS）最近 150 行系统日志；若仅配置了指标受限账号则静默返回空
@@ -47,9 +48,10 @@ fi
 `
 
 type SSHProbe struct {
-	cfg config.DeviceConfig
-	mu  sync.Mutex
-	client *ssh.Client
+	cfg     config.DeviceConfig
+	mu      sync.Mutex
+	conn    net.Conn
+	client  *ssh.Client
 	prevCPU *cpuStatX
 	prevNet map[string]*netStatX
 	prevAt  time.Time
@@ -63,21 +65,42 @@ func NewSSH(cfg config.DeviceConfig) *SSHProbe {
 	return &SSHProbe{cfg: cfg, prevNet: map[string]*netStatX{}}
 }
 
-func (p *SSHProbe) dial() (*ssh.Client, error) {
+func (p *SSHProbe) timeout() time.Duration {
+	if p.cfg.Timeout > 0 {
+		return p.cfg.Timeout
+	}
+	return 10 * time.Second
+}
+
+func (p *SSHProbe) resetConn() {
 	if p.client != nil {
-		if _, _, err := p.client.SendRequest("keepalive@openssh.com", true, nil); err == nil {
-			return p.client, nil
-		}
 		_ = p.client.Close()
 		p.client = nil
+	}
+	if p.conn != nil {
+		_ = p.conn.Close()
+		p.conn = nil
+	}
+}
+
+func (p *SSHProbe) dial() (*ssh.Client, error) {
+	timeout := p.timeout()
+	if p.client != nil && p.conn != nil {
+		kaTimeout := 3 * time.Second
+		if timeout < kaTimeout {
+			kaTimeout = timeout
+		}
+		_ = p.conn.SetDeadline(time.Now().Add(kaTimeout))
+		_, _, err := p.client.SendRequest("keepalive@openssh.com", true, nil)
+		if err == nil {
+			_ = p.conn.SetDeadline(time.Time{})
+			return p.client, nil
+		}
+		p.resetConn()
 	}
 	host := p.cfg.Host
 	if _, _, err := net.SplitHostPort(host); err != nil {
 		host = net.JoinHostPort(host, "22")
-	}
-	timeout := p.cfg.Timeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
 	}
 	key, err := os.ReadFile(p.cfg.KeyFile)
 	if err != nil {
@@ -88,17 +111,55 @@ func (p *SSHProbe) dial() (*ssh.Client, error) {
 		return nil, fmt.Errorf("解析私钥失败: %w", err)
 	}
 	cfgS := &ssh.ClientConfig{
-		User: p.cfg.User,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		User:            p.cfg.User,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // 内网固定设备；如需严格校验可提供 known_hosts
 		Timeout:         timeout,
 	}
-	client, err := ssh.Dial("tcp", host, cfgS)
+	rawConn, err := net.DialTimeout("tcp", host, timeout)
 	if err != nil {
 		return nil, err
 	}
-	p.client = client
-	return client, nil
+	_ = rawConn.SetDeadline(time.Now().Add(timeout))
+	cc, chans, reqs, err := ssh.NewClientConn(rawConn, host, cfgS)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+	p.conn = rawConn
+	p.client = ssh.NewClient(cc, chans, reqs)
+	return p.client, nil
+}
+
+func (p *SSHProbe) execScript(script string, timeout time.Duration) ([]byte, error) {
+	client, err := p.dial()
+	if err != nil {
+		return nil, err
+	}
+	if p.conn != nil {
+		_ = p.conn.SetDeadline(time.Now().Add(timeout))
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		p.resetConn()
+		return nil, err
+	}
+	defer sess.Close()
+	out, err := sess.CombinedOutput(script)
+	if err != nil {
+		var exitErr *ssh.ExitError
+		if !errors.As(err, &exitErr) {
+			p.resetConn()
+		} else if p.conn != nil {
+			_ = p.conn.SetDeadline(time.Time{})
+		}
+		return nil, err
+	}
+	if p.conn != nil {
+		_ = p.conn.SetDeadline(time.Time{})
+	}
+	return out, nil
 }
 
 // Collect 返回设备指标；status 由调用方依据错误判定
@@ -106,18 +167,7 @@ func (p *SSHProbe) Collect() (*metrics.DeviceSample, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	client, err := p.dial()
-	if err != nil {
-		return nil, err
-	}
-	sess, err := client.NewSession()
-	if err != nil {
-		_ = p.client.Close()
-		p.client = nil
-		return nil, err
-	}
-	defer sess.Close()
-	out, err := sess.CombinedOutput(sshScript)
+	out, err := p.execScript(sshScript, p.timeout())
 	if err != nil {
 		return nil, fmt.Errorf("执行命令失败: %w", err)
 	}
@@ -223,7 +273,12 @@ func (p *SSHProbe) parseSampleOutput(raw string) *metrics.DeviceSample {
 			}
 		case "---TEMP---":
 			if v, perr := strconv.ParseFloat(strings.TrimSpace(line), 64); perr == nil && v > 0 {
-				s.Temp = v / 1000
+				if v > 200 {
+					v = v / 1000
+				}
+				if v > 0 && v < 150 {
+					s.Temp = v
+				}
 			}
 		}
 	}
@@ -290,7 +345,7 @@ func parseMemInfoText(raw string) (float64, error) {
 	return pct, nil
 }
 
-// CollectLogs 在开启独立日志开关时抓取 NAS 最近 80 行系统日志并做本地脱敏；失败不影响在线判定
+// CollectLogs 在开启独立日志开关时抓取 NAS 最近 150 行系统日志并做本地脱敏；失败不影响在线判定
 func (p *SSHProbe) CollectLogs() []string {
 	if !p.cfg.Logs {
 		return nil
@@ -298,16 +353,7 @@ func (p *SSHProbe) CollectLogs() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	client, err := p.dial()
-	if err != nil {
-		return nil
-	}
-	sess, err := client.NewSession()
-	if err != nil {
-		return nil
-	}
-	defer sess.Close()
-	out, err := sess.CombinedOutput(sshLogScript)
+	out, err := p.execScript(sshLogScript, p.timeout())
 	if err != nil || len(out) == 0 {
 		return nil
 	}

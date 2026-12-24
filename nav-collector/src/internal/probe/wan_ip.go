@@ -24,6 +24,7 @@ import (
 
 const (
 	maxWanIPs            = 8
+	wanLocalCacheTTL     = 60 * time.Second
 	wanExternalTTL       = 5 * time.Minute
 	wanExternalTimeout   = 4 * time.Second
 	wanExternalFailRetry = 30 * time.Second
@@ -236,16 +237,18 @@ type WanIPOptions struct {
 
 // WanIPProbe 采集家庭宽带真实直连公网出口 IPv4/IPv6（本地 WAN 优先 + 绕过代理直连兜底缓存）
 type WanIPProbe struct {
-	opts      WanIPOptions
-	clientV4  *http.Client
-	clientV6  *http.Client
-	mu        sync.Mutex
-	extV4     string
-	extV6     string
-	extAt     time.Time
+	opts         WanIPOptions
+	clientV4     *http.Client
+	clientV6     *http.Client
+	mu           sync.Mutex
+	localIPs     []string
+	localAt      time.Time
+	extV4        string
+	extV6        string
+	extAt        time.Time
 	extAttemptAt time.Time
-	refreshing bool
-	lastLogged string
+	refreshing   bool
+	lastLogged   string
 }
 
 // NewWanIP 创建直连出口 IP 探针；所有外网请求显式设置 Proxy: nil 以绕过环境代理
@@ -310,6 +313,9 @@ func readHostInterfacePublicIPs(ifaceHint string) []string {
 		return nil
 	}
 	want := strings.TrimSpace(ifaceHint)
+	if strings.EqualFold(want, "auto") {
+		want = ""
+	}
 	var priority []string
 	var secondary []string
 	for _, ifc := range ifaces {
@@ -392,7 +398,22 @@ func (p *WanIPProbe) CollectSync() []string {
 }
 
 func (p *WanIPProbe) collect(syncExternal bool) []string {
-	localIPs := p.readLocalIPs()
+	var localIPs []string
+	now := p.opts.Now()
+	if !syncExternal {
+		p.mu.Lock()
+		if !p.localAt.IsZero() && now.Sub(p.localAt) < wanLocalCacheTTL {
+			localIPs = append([]string(nil), p.localIPs...)
+		}
+		p.mu.Unlock()
+	}
+	if localIPs == nil {
+		localIPs = p.readLocalIPs()
+		p.mu.Lock()
+		p.localIPs = append([]string(nil), localIPs...)
+		p.localAt = now
+		p.mu.Unlock()
+	}
 	localHasV4, localHasV6 := hasFamilySplit(localIPs)
 
 	needV4 := !localHasV4

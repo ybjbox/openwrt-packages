@@ -1,0 +1,135 @@
+// rpcd ucode 插件：为 LuCI「服务 → NAV 采集器」提供只读状态/日志与受限诊断/密钥生成方法。
+//
+// 安全约束：
+//  1. 所有子命令均为写死字面量，绝不拼接请求参数进 shell；
+//  2. 不返回任何明文密码、密钥私钥或未脱敏出口 IP；
+//  3. 遵循 OpenWrt rpcd ucode 沙箱限制：不使用正则字面量与构造器转换。
+'use strict';
+
+import { open, popen, stat } from 'fs';
+import { cursor } from 'uci';
+
+const INIT = '/etc/init.d/nav';
+const STATUS_FILE = '/var/run/nav/status.json';
+const DEFAULT_KEY = '/etc/nav/nas_ed25519';
+
+function readText(path) {
+	const f = open(path, 'r');
+	if (!f)
+		return null;
+	const data = f.read('all');
+	f.close();
+	if (data == null)
+		return null;
+	return trim(data);
+}
+
+function runCmd(cmd) {
+	const h = popen(cmd);
+	if (!h)
+		return { ok: false, text: null };
+	let out = '';
+	const all = h.read('all');
+	if (all != null)
+		out = all;
+	const rc = h.close();
+	return { ok: rc == 0, code: rc, text: trim(out) };
+}
+
+function isSafeKeyPath(p) {
+	if (!p || length(p) < 10)
+		return false;
+	if (substr(p, 0, 9) != '/etc/nav/')
+		return false;
+	if (index(p, '..') >= 0)
+		return false;
+	return true;
+}
+
+const methods = {
+	status: {
+		call: () => {
+			const statusText = readText(STATUS_FILE);
+			let nasEnabled = false;
+			let nasKeyFile = DEFAULT_KEY;
+			let authConfigured = false;
+			try {
+				const ctx = cursor();
+				ctx.load('nav');
+				nasEnabled = ctx.get('nav', 'nas', 'enabled') == '1';
+				const kf = ctx.get('nav', 'nas', 'key_file');
+				if (isSafeKeyPath(kf))
+					nasKeyFile = kf;
+				const u = ctx.get('nav', 'main', 'push_username');
+				const p = ctx.get('nav', 'main', 'push_password');
+				authConfigured = !!(u && length(u) > 0 && p && length(p) > 0);
+			} catch (e) {
+				// UCI 读取异常不阻断状态返回
+			}
+
+			const keyStat = stat(nasKeyFile);
+			const keyExists = !!(keyStat && keyStat.type == 'file');
+			let pubkey = '';
+			if (keyExists) {
+				const pubText = readText(nasKeyFile + '.pub');
+				if (pubText) {
+					pubkey = pubText;
+				} else {
+					const r = runCmd(INIT + ' pubkey 2>/dev/null');
+					if (r.ok && r.text)
+						pubkey = r.text;
+				}
+			}
+
+			return {
+				ok: true,
+				status_json: statusText,
+				auth_configured: authConfigured,
+				nas_enabled: nasEnabled,
+				nas_key_file: nasKeyFile,
+				nas_key_exists: keyExists,
+				nas_pubkey: pubkey
+			};
+		}
+	},
+
+	test_once: {
+		call: () => {
+			const r = runCmd(INIT + ' test_once 2>/dev/null');
+			return {
+				ok: r.ok && !!(r.text && length(r.text) > 0),
+				text: r.text
+			};
+		}
+	},
+
+	logs: {
+		call: () => {
+			const r = runCmd(INIT + ' logs 2>/dev/null');
+			return {
+				ok: true,
+				text: r.text || ''
+			};
+		}
+	},
+
+	keygen: {
+		call: () => {
+			const r = runCmd(INIT + ' keygen 2>&1');
+			if (!r.ok) {
+				return {
+					ok: false,
+					pubkey: '',
+					error: r.text || '密钥生成失败'
+				};
+			}
+			return {
+				ok: true,
+				pubkey: r.text || '',
+				error: ''
+			};
+		}
+	}
+};
+
+return { 'luci.nav': methods };

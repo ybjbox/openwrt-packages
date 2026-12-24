@@ -1,12 +1,19 @@
 #!/bin/sh /etc/rc.common
-# NAV 采集器 procd 启动脚本：把 UCI 配置生成 YAML，再启动二进制
+# NAV 采集器 procd 启动脚本：把 UCI 配置生成 YAML，再启动纯出站二进制
 START=99
 STOP=10
 USE_PROCD=1
 
+EXTRA_COMMANDS="keygen pubkey test_once logs"
+EXTRA_HELP="	keygen    生成或读取飞牛 NAS SSH 公钥
+	pubkey    只读输出已有的飞牛 NAS SSH 公钥
+	test_once 执行一轮即时采集与推送诊断（输出脱敏 JSON）
+	logs      查看最近采集器系统日志"
+
 RUN_DIR=/var/run/nav
 KEY_DIR=/etc/nav
 CONF=$RUN_DIR/config.yaml
+STATUS_FILE=$RUN_DIR/status.json
 PROG=/usr/bin/nav-collector
 
 uciget() {
@@ -19,10 +26,30 @@ yaml_quote() {
 	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
 }
 
+resolve_nas_key() {
+	local key
+	key=$(uci -q get nav.nas.key_file 2>/dev/null)
+	[ -n "$key" ] || key="$KEY_DIR/nas_ed25519"
+	case "$key" in
+		"$KEY_DIR"/*)
+			case "$key" in
+				*..*) key="$KEY_DIR/nas_ed25519" ;;
+			esac
+			;;
+		*)
+			key="$KEY_DIR/nas_ed25519"
+			;;
+	esac
+	echo "$key"
+}
+
 gen_yaml() {
+	local force="${1:-0}"
 	local enabled
 	config_get enabled main enabled '1'
-	[ "$enabled" = "1" ] || return 1
+	if [ "$force" != "1" ] && [ "$enabled" != "1" ]; then
+		return 1
+	fi
 
 	local push_url push_username push_password source interval checks report_wan_ips
 	push_url=$(uciget main push_url '')
@@ -33,14 +60,15 @@ gen_yaml() {
 	checks=$(uciget main checks '1')
 	report_wan_ips=$(uciget main report_wan_ips '1')
 
-	local self_id self_name self_kind host_proc host_sys iface fwx
+	local self_id self_name self_kind host_proc host_sys iface fwx wan_quality
 	self_id=$(uciget self id 'router')
 	self_name=$(uciget self name '主路由')
 	self_kind=$(uciget self kind 'router')
 	host_proc=$(uciget self host_proc '/proc')
 	host_sys=$(uciget self host_sys '/sys')
-	iface=$(uciget self traffic_iface 'eth0')
+	iface=$(uciget self traffic_iface 'auto')
 	fwx=$(uciget self fwx '0')
+	wan_quality=$(uciget self wan_quality '0')
 
 	local oc_enabled oc_host oc_port oc_secret
 	oc_enabled=$(uciget openclash enabled '1')
@@ -67,11 +95,7 @@ gen_yaml() {
 	a_fail=$(uciget alerts fail_threshold '3')
 	a_sustain=$(uciget alerts sustain '3')
 
-	local ui_listen ui_username ui_password
-	ui_listen=$(uciget ui listen ':12900')
-	ui_username=$(uciget ui username 'admin')
-	ui_password=$(uciget ui password '')
-
+	chmod 600 /etc/config/nav 2>/dev/null || true
 	mkdir -p "$RUN_DIR"
 	(
 		umask 077
@@ -91,6 +115,7 @@ self:
   host_sys: $(yaml_quote "$host_sys")
   traffic_iface: $(yaml_quote "$iface")
   fwx: $( [ "$fwx" = "1" ] && echo true || echo false )
+  wan_quality: $( [ "$wan_quality" = "1" ] && echo true || echo false )
 devices:
 EOF_YAML
 
@@ -108,8 +133,9 @@ EOF_YAML
 		fi
 
 		# NAS 回采：SSH 读宿主 /proc（NAS 侧只需开 SSH + authorized_keys 受限公钥）
-		if [ "$nas_enabled" = "1" ] && [ -f "$nas_key" ]; then
-			cat >> "$CONF" <<EOF_YAML
+		if [ "$nas_enabled" = "1" ]; then
+			if [ -f "$nas_key" ]; then
+				cat >> "$CONF" <<EOF_YAML
   - id: nas
     name: 飞牛 NAS
     kind: nas
@@ -121,6 +147,9 @@ EOF_YAML
     logs: $( [ "$nas_logs" = "1" ] && echo true || echo false )
     timeout: 10s
 EOF_YAML
+			else
+				echo "nav: 已启用 NAS 回采，但私钥文件不存在: $nas_key（请在 LuCI 点击「生成密钥」或执行 /etc/init.d/nav keygen）" >&2
+			fi
 		fi
 
 		cat >> "$CONF" <<EOF_YAML
@@ -133,42 +162,61 @@ thresholds:
   disk: $t_disk
   temp: $t_temp
   conn: $t_conn
-ui:
-  listen: $(yaml_quote "$ui_listen")
-  username: $(yaml_quote "$ui_username")
-  password: $(yaml_quote "$ui_password")
 EOF_YAML
 	)
 	chmod 600 "$CONF" 2>/dev/null || true
 	return 0
 }
 
-# 生成 NAS 回采用密钥对：/etc/init.d/nav keygen
-# 输出公钥内容 → 加入 NAS 的 authorized_keys（建议附 forced command，见 docs/SECURITY.md）
+# 生成 NAS 回采用 OpenSSH Ed25519 密钥对：/etc/init.d/nav keygen
 keygen() {
-	local key=$KEY_DIR/nas_ed25519
-	if [ -f "$key" ]; then
-		echo "nav: 密钥已存在 $key（如需重新生成请先删除）" >&2
-	else
-		mkdir -p "$KEY_DIR"
-		dropbearkey -t ed25519 -f "$key" > /dev/null 2>&1 || ssh-keygen -t ed25519 -f "$key" -N '' -q
-		chmod 600 "$key"
-	fi
+	local key
+	key=$(resolve_nas_key)
+	mkdir -p "$KEY_DIR"
+	chmod 700 "$KEY_DIR" 2>/dev/null || true
+	"$PROG" -keygen "$key"
+}
+
+# 只读输出已有公钥（不自动生成）
+pubkey() {
+	local key
+	key=$(resolve_nas_key)
+	[ -f "$key" ] || return 0
 	if [ -f "${key}.pub" ]; then
 		cat "${key}.pub"
+		return 0
+	fi
+	"$PROG" -keygen "$key" 2>/dev/null || true
+}
+
+# 执行一次即时采集与推送诊断（供 LuCI「测试推送」与 CLI 使用）
+test_once() {
+	config_load nav
+	gen_yaml 1 || return 1
+	local checks
+	checks=$(uciget main checks '1')
+	if command -v timeout >/dev/null 2>&1; then
+		NAV_CHECKS="$checks" timeout 25 "$PROG" -config "$CONF" -test -status-file "$STATUS_FILE" 2>/dev/null
 	else
-		dropbearkey -y -f "$key" 2>/dev/null | grep '^ssh-' || ssh-keygen -y -f "$key"
+		NAV_CHECKS="$checks" "$PROG" -config "$CONF" -test -status-file "$STATUS_FILE" 2>/dev/null
+	fi
+}
+
+# 查看最近采集器系统日志（供 LuCI「查看日志」使用）
+logs() {
+	if command -v logread >/dev/null 2>&1; then
+		logread 2>/dev/null | grep -E 'nav-collector|nav\[' | tail -n 120
 	fi
 }
 
 start_service() {
 	config_load nav
-	if ! gen_yaml; then
+	if ! gen_yaml 0; then
 		echo "nav: disabled via UCI" >&2
 		return
 	fi
 	procd_open_instance
-	procd_set_param command "$PROG" -config "$CONF"
+	procd_set_param command "$PROG" -config "$CONF" -status-file "$STATUS_FILE"
 	procd_set_param env NAV_CHECKS="$(uciget main checks '1')"
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1

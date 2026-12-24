@@ -1,16 +1,18 @@
 {
   "luci-app-nav": {
-    "description": "Grant NAV collector UCI read/write, service status read, and service restart",
+    "description": "Grant NAV collector UCI read/write, service control, and runtime diagnostics",
     "read": {
       "uci": [ "nav" ],
       "ubus": {
-        "service": [ "list" ]
+        "service": [ "list" ],
+        "luci.nav": [ "status", "logs" ]
       }
     },
     "write": {
       "uci": [ "nav" ],
       "ubus": {
-        "luci": [ "setInitAction" ]
+        "luci": [ "setInitAction" ],
+        "luci.nav": [ "test_once", "keygen" ]
       }
     }
   }

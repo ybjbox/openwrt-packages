@@ -30,14 +30,15 @@ type MountConfig struct {
 }
 
 type SelfConfig struct {
-	ID            string        `yaml:"id"`
-	Name          string        `yaml:"name"`
-	Kind          string        `yaml:"kind"` // router | nas | other
-	HostProc      string        `yaml:"host_proc"`
-	HostSys       string        `yaml:"host_sys"`
-	Mounts        []MountConfig `yaml:"mounts"`
-	TrafficIface  string        `yaml:"traffic_iface"`
-	Fwx           bool          `yaml:"fwx"` // 路由器插件模式：用本地 ubus 读 FanchmWrt 状态（连接数/联网/版本）
+	ID           string        `yaml:"id"`
+	Name         string        `yaml:"name"`
+	Kind         string        `yaml:"kind"` // router | nas | other
+	HostProc     string        `yaml:"host_proc"`
+	HostSys      string        `yaml:"host_sys"`
+	Mounts       []MountConfig `yaml:"mounts"`
+	TrafficIface string        `yaml:"traffic_iface"`
+	Fwx          bool          `yaml:"fwx"`         // 路由器插件模式：用本地 ubus 读 FanchmWrt 状态（连接数/联网/版本）
+	WanQuality   bool          `yaml:"wan_quality"` // 可选：周期性 Ping 探测宽带延迟与丢包率（默认关闭）
 }
 
 type DeviceConfig struct {
@@ -79,12 +80,6 @@ type AlertsConfig struct {
 	} `yaml:"channels"`
 }
 
-type UIConfig struct {
-	Listen   string `yaml:"listen"`   // 本地配置页监听地址（仅局域网）
-	Username string `yaml:"username"` // 本地配置页登录账号（默认 admin）
-	Password string `yaml:"password"` // 登录配置页所需密码；空 = 禁止在线修改配置
-}
-
 type Thresholds struct {
 	CPU  float64 `yaml:"cpu"`
 	Mem  float64 `yaml:"mem"`
@@ -94,12 +89,11 @@ type Thresholds struct {
 }
 
 type Config struct {
-	Push       PushConfig    `yaml:"push"`
-	Self       SelfConfig    `yaml:"self"`
+	Push       PushConfig     `yaml:"push"`
+	Self       SelfConfig     `yaml:"self"`
 	Devices    []DeviceConfig `yaml:"devices"`
-	Alerts     AlertsConfig  `yaml:"alerts"`
-	Thresholds Thresholds    `yaml:"thresholds"`
-	UI         UIConfig      `yaml:"ui"`
+	Alerts     AlertsConfig   `yaml:"alerts"`
+	Thresholds Thresholds     `yaml:"thresholds"`
 }
 
 func Load(path string) (*Config, error) {
@@ -128,9 +122,6 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Thresholds.Conn <= 0 {
 		c.Thresholds.Conn = 30000
-	}
-	if c.UI.Password != "" && c.UI.Username == "" {
-		c.UI.Username = "admin"
 	}
 	return c, nil
 }

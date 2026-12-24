@@ -11,7 +11,7 @@ config main 'main'
 	option source 'router'
 	# 采样/推送间隔（秒）
 	option interval '15'
-	# 导航卡片 TCP 探活（单采集器方案下由本插件执行）
+	# 导航卡片 TCP/HTTP 探活（单采集器方案下由本插件执行）
 	option checks '1'
 	# 家庭宽带直连出口 IPv4/IPv6 上报（供前端自动识别内外网访问，默认开启）
 	option report_wan_ips '1'
@@ -23,10 +23,12 @@ config self 'self'
 	# 路由器本机直接读 /proc（无需挂载）
 	option host_proc '/proc'
 	option host_sys '/sys'
-	# WAN 口网名（ip link 查看）
-	option traffic_iface 'eth0'
+	# WAN 口网名：auto 自动通过 ubus 读取当前 WAN l3_device（如 pppoe-wan），也可手动指定
+	option traffic_iface 'auto'
 	# FanchmWrt 固件置 1：本地 ubus 读 conntrack/联网状态/固件版本（非 FanchmWrt 保持 0）
 	option fwx '1'
+	# 可选：周期性 Ping 探测宽带延迟与丢包率（默认关闭，减少子进程开销）
+	option wan_quality '0'
 
 config openclash 'openclash'
 	# OpenClash 运行状态监控开关
@@ -41,7 +43,7 @@ config nas 'nas'
 	option enabled '1'
 	option host '192.168.100.10:22'
 	option user 'monitor'
-	# /etc/init.d/nav keygen 生成密钥对后，把公钥放入 NAS 的 authorized_keys
+	# 可在 LuCI「飞牛 NAS」标签页一键生成密钥，或执行 /etc/init.d/nav keygen
 	option key_file '/etc/nav/nas_ed25519'
 	option wan_iface 'eth0'
 	# 独立开关：开启后通过 SSH 读取 NAS 系统日志（journalctl/syslog）供云端 AI 联合诊断
@@ -53,10 +55,3 @@ config thresholds 'thresholds'
 	option disk '90'
 	option temp '65'
 	option conn '30000'
-
-config ui 'ui'
-	# 本地配置页（展示 Cloudflare 连接状态、在线改配置）；仅局域网可达
-	option listen ':12900'
-	# 本地配置页登录账号与密码；未设置密码则禁止在线修改配置
-	option username 'admin'
-	option password ''

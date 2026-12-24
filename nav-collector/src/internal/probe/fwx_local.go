@@ -13,12 +13,22 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"nav/collector/internal/metrics"
 )
 
-type FwxLocalProbe struct{}
+const (
+	oafVersionCacheTTL = 10 * time.Minute
+	wanStatusCacheTTL  = 10 * time.Second
+)
+
+type FwxLocalProbe struct {
+	mu     sync.Mutex
+	oafVer string
+	oafAt  time.Time
+}
 
 func NewFwxLocal() *FwxLocalProbe { return &FwxLocalProbe{} }
 
@@ -57,19 +67,65 @@ func (p *FwxLocalProbe) call(api string) (map[string]any, error) {
 	return inner.Data, nil
 }
 
-func wanInterfaceStatus() (up bool, uptimeS float64) {
+type wanIfCacheEntry struct {
+	up       bool
+	uptimeS  float64
+	l3Device string
+	device   string
+	at       time.Time
+}
+
+var (
+	wanIfCacheMu sync.Mutex
+	wanIfCache   wanIfCacheEntry
+)
+
+func parseWanInterfaceStatus(raw []byte) (up bool, uptimeS float64, l3Device, device string) {
+	var st struct {
+		Up       bool    `json:"up"`
+		Uptime   float64 `json:"uptime"`
+		L3Device string  `json:"l3_device"`
+		Device   string  `json:"device"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return false, 0, "", ""
+	}
+	return st.Up, st.Uptime, strings.TrimSpace(st.L3Device), strings.TrimSpace(st.Device)
+}
+
+func cachedWanInterfaceStatus() (up bool, uptimeS float64, l3Device, device string) {
+	wanIfCacheMu.Lock()
+	if !wanIfCache.at.IsZero() && time.Since(wanIfCache.at) < wanStatusCacheTTL {
+		c := wanIfCache
+		wanIfCacheMu.Unlock()
+		return c.up, c.uptimeS, c.l3Device, c.device
+	}
+	wanIfCacheMu.Unlock()
+
 	out, err := callLocalUbus("network.interface.wan", "status", "")
 	if err != nil {
-		return false, 0
+		return false, 0, "", ""
 	}
-	var st struct {
-		Up     bool    `json:"up"`
-		Uptime float64 `json:"uptime"`
+	up, uptimeS, l3Device, device = parseWanInterfaceStatus(out)
+	wanIfCacheMu.Lock()
+	wanIfCache = wanIfCacheEntry{
+		up:       up,
+		uptimeS:  uptimeS,
+		l3Device: l3Device,
+		device:   device,
+		at:       time.Now(),
 	}
-	if err := json.Unmarshal(out, &st); err != nil {
-		return false, 0
+	wanIfCacheMu.Unlock()
+	return up, uptimeS, l3Device, device
+}
+
+func clampWanUptime(s *metrics.DeviceSample) {
+	if s == nil {
+		return
 	}
-	return st.Up, st.Uptime
+	if s.UptimeS > 0 && s.WanUptimeS > s.UptimeS {
+		s.WanUptimeS = s.UptimeS
+	}
 }
 
 // Enrich 为本机样本补充 FanchmWrt 信息（尽力而为，失败静默）
@@ -93,9 +149,10 @@ func (p *FwxLocalProbe) Enrich(s *metrics.DeviceSample) {
 			s.Version = v
 		}
 	}
-	wanUp, wanUptime := wanInterfaceStatus()
+	wanUp, wanUptime, _, _ := cachedWanInterfaceStatus()
 	if wanUp && wanUptime > 0 {
 		s.WanUptimeS = wanUptime
+		clampWanUptime(s)
 	}
 	if net != nil {
 		if internet, ok := net["internet"].(float64); ok {
@@ -121,13 +178,26 @@ func (p *FwxLocalProbe) Enrich(s *metrics.DeviceSample) {
 			s.Internet = &up
 		}
 	}
-	if oaf, err := p.call("get_oaf_status"); err == nil {
-		if ver, ok := oaf["engine_version"].(string); ok && strings.TrimSpace(ver) != "" {
-			if s.Version != "" {
-				s.Version += " · OAF " + strings.TrimSpace(ver)
-			} else {
-				s.Version = "OAF " + strings.TrimSpace(ver)
+	p.mu.Lock()
+	needOAF := p.oafAt.IsZero() || time.Since(p.oafAt) >= oafVersionCacheTTL
+	oafVer := p.oafVer
+	p.mu.Unlock()
+	if needOAF {
+		if oaf, err := p.call("get_oaf_status"); err == nil {
+			if ver, ok := oaf["engine_version"].(string); ok {
+				oafVer = strings.TrimSpace(ver)
 			}
+			p.mu.Lock()
+			p.oafVer = oafVer
+			p.oafAt = time.Now()
+			p.mu.Unlock()
+		}
+	}
+	if oafVer != "" {
+		if s.Version != "" {
+			s.Version += " · OAF " + oafVer
+		} else {
+			s.Version = "OAF " + oafVer
 		}
 	}
 }
@@ -138,7 +208,7 @@ func EnrichRouterExtra(s *metrics.DeviceSample) {
 		return
 	}
 	if s.WanUptimeS <= 0 || s.Internet == nil {
-		if up, uptime := wanInterfaceStatus(); up {
+		if up, uptime, _, _ := cachedWanInterfaceStatus(); up {
 			if s.WanUptimeS <= 0 && uptime > 0 {
 				s.WanUptimeS = uptime
 			}
@@ -147,6 +217,7 @@ func EnrichRouterExtra(s *metrics.DeviceSample) {
 			}
 		}
 	}
+	clampWanUptime(s)
 	if s.Clients <= 0 {
 		s.Clients = countLanClients()
 	}
