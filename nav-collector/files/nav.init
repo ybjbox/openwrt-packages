@@ -189,16 +189,16 @@ pubkey() {
 	"$PROG" -keygen "$key" 2>/dev/null || true
 }
 
-# 执行一次即时采集与推送诊断（供 LuCI「测试推送」与 CLI 使用）
+# 执行一次即时采集与推送诊断（供 LuCI「测试推送」与 CLI 使用；不覆盖守护进程 status.json）
 test_once() {
 	config_load nav
 	gen_yaml 1 || return 1
 	local checks
 	checks=$(uciget main checks '1')
 	if command -v timeout >/dev/null 2>&1; then
-		NAV_CHECKS="$checks" timeout 25 "$PROG" -config "$CONF" -test -status-file "$STATUS_FILE" 2>/dev/null
+		NAV_CHECKS="$checks" timeout 25 "$PROG" -config "$CONF" -test 2>/dev/null
 	else
-		NAV_CHECKS="$checks" "$PROG" -config "$CONF" -test -status-file "$STATUS_FILE" 2>/dev/null
+		NAV_CHECKS="$checks" "$PROG" -config "$CONF" -test 2>/dev/null
 	fi
 }
 

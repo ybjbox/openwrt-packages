@@ -21,21 +21,34 @@ type RemoteInfo struct {
 }
 
 type DeviceStatusSummary struct {
-	ID     string  `json:"id"`
-	Name   string  `json:"name"`
-	Kind   string  `json:"kind"`
-	Status string  `json:"status"`
-	Iface  string  `json:"iface,omitempty"`
-	CPU    float64 `json:"cpu,omitempty"`
-	Mem    float64 `json:"mem,omitempty"`
-	Temp   float64 `json:"temp,omitempty"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Kind         string  `json:"kind"`
+	Status       string  `json:"status"`
+	Iface        string  `json:"iface,omitempty"`
+	CPU          float64 `json:"cpu,omitempty"`
+	Mem          float64 `json:"mem,omitempty"`
+	Temp         float64 `json:"temp,omitempty"`
+	DiskPct      float64 `json:"disk_pct,omitempty"`
+	UptimeS      float64 `json:"uptime_s,omitempty"`
+	WanUptimeS   float64 `json:"wan_uptime_s,omitempty"`
+	Connections  int     `json:"connections,omitempty"`
+	Clients      int     `json:"clients,omitempty"`
+	Version      string  `json:"version,omitempty"`
+	ProxyNode    string  `json:"proxy_node,omitempty"`
+	ProxyDelayMs int     `json:"proxy_delay_ms,omitempty"`
+	ProxyMode    string  `json:"proxy_mode,omitempty"`
+	ProxyRules   int     `json:"proxy_rules,omitempty"`
+	RxBps        float64 `json:"rx_bps,omitempty"`
+	TxBps        float64 `json:"tx_bps,omitempty"`
 }
 
 type ServiceSummary struct {
-	Total   int `json:"total"`
-	Online  int `json:"online"`
-	Slow    int `json:"slow"`
-	Offline int `json:"offline"`
+	Total       int      `json:"total"`
+	Online      int      `json:"online"`
+	Slow        int      `json:"slow"`
+	Offline     int      `json:"offline"`
+	FailedNames []string `json:"failed_names,omitempty"`
 }
 
 type RuntimeStatus struct {
@@ -84,21 +97,42 @@ func summarizeSnapshot(snap *metrics.Snapshot, selfID string) (trafficIface stri
 	devs = make([]DeviceStatusSummary, 0, len(snap.Devices))
 	for _, d := range snap.Devices {
 		iface := ""
+		var rxBps, txBps float64
 		if d.Traffic != nil {
 			iface = d.Traffic.Iface
+			rxBps = d.Traffic.RxBps
+			txBps = d.Traffic.TxBps
 		}
 		if d.ID == selfID && iface != "" {
 			trafficIface = iface
 		}
+		var maxDisk float64
+		for _, dk := range d.Disks {
+			if dk.UsedPct > maxDisk {
+				maxDisk = dk.UsedPct
+			}
+		}
 		devs = append(devs, DeviceStatusSummary{
-			ID:     d.ID,
-			Name:   d.Name,
-			Kind:   d.Kind,
-			Status: d.Status,
-			Iface:  iface,
-			CPU:    d.CPU,
-			Mem:    d.Mem,
-			Temp:   d.Temp,
+			ID:           d.ID,
+			Name:         d.Name,
+			Kind:         d.Kind,
+			Status:       d.Status,
+			Iface:        iface,
+			CPU:          d.CPU,
+			Mem:          d.Mem,
+			Temp:         d.Temp,
+			DiskPct:      maxDisk,
+			UptimeS:      d.UptimeS,
+			WanUptimeS:   d.WanUptimeS,
+			Connections:  d.Connections,
+			Clients:      d.Clients,
+			Version:      d.Version,
+			ProxyNode:    d.ProxyNode,
+			ProxyDelayMs: d.ProxyDelayMs,
+			ProxyMode:    d.ProxyMode,
+			ProxyRules:   d.ProxyRules,
+			RxBps:        rxBps,
+			TxBps:        txBps,
 		})
 	}
 	svcs.Total = len(snap.Services)
@@ -108,8 +142,14 @@ func summarizeSnapshot(snap *metrics.Snapshot, selfID string) (trafficIface stri
 			svcs.Online++
 		case "slow":
 			svcs.Slow++
+			if len(svcs.FailedNames) < 8 && s.Name != "" {
+				svcs.FailedNames = append(svcs.FailedNames, s.Name+"(慢)")
+			}
 		default:
 			svcs.Offline++
+			if len(svcs.FailedNames) < 8 && s.Name != "" {
+				svcs.FailedNames = append(svcs.FailedNames, s.Name)
+			}
 		}
 	}
 	alertsCnt = len(snap.Alerts)

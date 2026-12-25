@@ -58,8 +58,9 @@ func TestWriteStatusFileAndSummarizeSnapshot(t *testing.T) {
 		Source: "router",
 		WanIPs: []string{"113.88.10.2", "240e:3b0:1234::1"},
 		Devices: []metrics.DeviceSample{
-			{ID: "router", Name: "主路由", Kind: "router", Status: "online", CPU: 12.5, Mem: 44.0, Temp: 56.2, Traffic: &metrics.TrafficInfo{Iface: "pppoe-wan"}},
-			{ID: "openclash", Name: "OpenClash", Kind: "service", Status: "online"},
+			{ID: "router", Name: "主路由", Kind: "router", Status: "online", CPU: 12.5, Mem: 44.0, Temp: 56.2, Clients: 9, Connections: 1024, Traffic: &metrics.TrafficInfo{Iface: "pppoe-wan", RxBps: 102400}},
+			{ID: "openclash", Name: "OpenClash", Kind: "service", Status: "online", ProxyNode: "日本智能", ProxyDelayMs: 65, ProxyMode: "rule", ProxyRules: 500},
+			{ID: "nas", Name: "飞牛 NAS", Kind: "nas", Status: "online", Disks: []metrics.DiskInfo{{Mount: "/vol1", UsedPct: 48.5}}},
 		},
 		Services: []metrics.ServiceStatus{
 			{Name: "a", Status: "online"},
@@ -76,8 +77,11 @@ func TestWriteStatusFileAndSummarizeSnapshot(t *testing.T) {
 	if len(wanMasked) != 2 || wanMasked[0] != "113.88.*.*" || wanMasked[1] != "240e:3b0:*:*" {
 		t.Fatalf("expected masked WAN IPs, got %v", wanMasked)
 	}
-	if len(devs) != 2 || svcs.Total != 3 || svcs.Online != 1 || svcs.Slow != 1 || svcs.Offline != 1 || alertsCnt != 1 {
-		t.Fatalf("unexpected summaries: devs=%+v svcs=%+v alerts=%d", devs, svcs, alertsCnt)
+	if len(devs) != 3 || devs[0].Clients != 9 || devs[1].ProxyNode != "日本智能" || devs[2].DiskPct != 48.5 {
+		t.Fatalf("unexpected device summaries: %+v", devs)
+	}
+	if svcs.Total != 3 || svcs.Online != 1 || svcs.Slow != 1 || svcs.Offline != 1 || len(svcs.FailedNames) != 2 || alertsCnt != 1 {
+		t.Fatalf("unexpected service summaries: svcs=%+v alerts=%d", svcs, alertsCnt)
 	}
 
 	statusPath := filepath.Join(t.TempDir(), "run", "status.json")

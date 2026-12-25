@@ -4,7 +4,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nav-collector
-PKG_VERSION:=0.3.0
+PKG_VERSION:=0.3.1
 PKG_RELEASE:=1
 PKG_MAINTAINER:=NAV
 PKG_LICENSE:=MIT
@@ -87,6 +87,7 @@ define Package/nav-collector/install
 	$(INSTALL_DATA) ./files/nav.acl $(1)/usr/share/rpcd/acl.d/luci-app-nav.json
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/nav
 	$(INSTALL_DATA) ./files/luci-nav.js $(1)/www/luci-static/resources/view/nav/config.js
+	$(INSTALL_DATA) ./files/luci-nav.css $(1)/www/luci-static/resources/view/nav/config.css
 endef
 
 define Package/nav-collector/postinst
