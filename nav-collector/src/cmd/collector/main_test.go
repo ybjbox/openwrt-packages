@@ -67,10 +67,10 @@ func TestWriteStatusFileAndSummarizeSnapshot(t *testing.T) {
 			{Name: "b", Status: "slow"},
 			{Name: "c", Status: "offline"},
 		},
-		Alerts: []metrics.Alert{{ID: "a1"}},
+		Alerts: []metrics.Alert{{ID: "a1", Device: "飞牛 NAS", Rule: "disk", Severity: "warn", Message: "/vol1 占用 95%"}},
 	}
 
-	iface, wanMasked, devs, svcs, alertsCnt := summarizeSnapshot(snap, "router")
+	iface, wanMasked, devs, svcs, activeAlerts := summarizeSnapshot(snap, "router")
 	if iface != "pppoe-wan" {
 		t.Fatalf("expected traffic_iface=pppoe-wan, got %q", iface)
 	}
@@ -80,19 +80,20 @@ func TestWriteStatusFileAndSummarizeSnapshot(t *testing.T) {
 	if len(devs) != 3 || devs[0].Clients != 9 || devs[1].ProxyNode != "日本智能" || devs[2].DiskPct != 48.5 {
 		t.Fatalf("unexpected device summaries: %+v", devs)
 	}
-	if svcs.Total != 3 || svcs.Online != 1 || svcs.Slow != 1 || svcs.Offline != 1 || len(svcs.FailedNames) != 2 || alertsCnt != 1 {
-		t.Fatalf("unexpected service summaries: svcs=%+v alerts=%d", svcs, alertsCnt)
+	if svcs.Total != 3 || svcs.Online != 1 || svcs.Slow != 1 || svcs.Offline != 1 || len(svcs.FailedNames) != 2 || len(activeAlerts) != 1 || activeAlerts[0].Device != "飞牛 NAS" {
+		t.Fatalf("unexpected service/alert summaries: svcs=%+v alerts=%+v", svcs, activeAlerts)
 	}
 
 	statusPath := filepath.Join(t.TempDir(), "run", "status.json")
 	st := RuntimeStatus{
-		Version:      "0.3.0-1",
+		Version:      "0.3.2-1",
 		PID:          42,
 		TrafficIface: iface,
 		WanIPsMasked: wanMasked,
 		Devices:      devs,
 		Services:     svcs,
-		AlertsCount:  alertsCnt,
+		AlertsCount:  len(activeAlerts),
+		Alerts:       activeAlerts,
 	}
 	if err := writeStatusFile(statusPath, st); err != nil {
 		t.Fatalf("writeStatusFile failed: %v", err)

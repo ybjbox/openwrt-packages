@@ -12,7 +12,7 @@
  * - 统一 SVG 图标按钮与忙碌旋转态、未保存改动守卫、粘性保存条、字段 ? 折叠说明、全页日志控制台；
  * - 严格遵循 ES5 语法，兼容 OpenWrt JsMin。 */
 
-var VIEW_VER = '0.3.1-1';
+var VIEW_VER = '0.3.2-1';
 var CSS_PATH = 'view/nav/config.css';
 var PREF_NS = 'navp.';
 
@@ -224,25 +224,33 @@ function syncDarkMode() {
 		var html = document.documentElement;
 		if (!html)
 			return;
-		if (html.getAttribute('data-darkmode') === 'true') {
-			html.classList.add('navp-dark');
-			return;
-		}
-		var el = document.body;
-		var bg = '';
-		while (el) {
-			try { bg = getComputedStyle(el).backgroundColor || ''; } catch (e) { bg = ''; }
-			if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent')
-				break;
-			el = el.parentElement;
-		}
-		var m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(bg);
 		var dark = false;
-		if (m) {
-			var lum = (0.2126 * (+m[1]) + 0.7152 * (+m[2]) + 0.0722 * (+m[3])) / 255;
-			dark = lum <= 0.5;
+		var attr = html.getAttribute('data-darkmode');
+		if (attr === 'true') {
+			dark = true;
+		} else if (attr === 'false') {
+			dark = false;
+		} else {
+			var el = document.body;
+			var bg = '';
+			while (el) {
+				try { bg = getComputedStyle(el).backgroundColor || ''; } catch (e) { bg = ''; }
+				if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent')
+					break;
+				el = el.parentElement;
+			}
+			var m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(bg);
+			if (m) {
+				var lum = (0.2126 * (+m[1]) + 0.7152 * (+m[2]) + 0.0722 * (+m[3])) / 255;
+				dark = lum <= 0.5;
+			}
 		}
-		html.classList.toggle('navp-dark', dark);
+		if (html.classList.contains('navp-dark') !== dark) {
+			if (dark)
+				html.classList.add('navp-dark');
+			else
+				html.classList.remove('navp-dark');
+		}
 	} catch (e2) {}
 }
 
@@ -453,16 +461,22 @@ return view.extend({
 			THEME_CLEANUP = null;
 		}
 		var themeSyncing = false;
+		var themeObs = null;
 		var onThemeChange = function() {
 			if (themeSyncing)
 				return;
 			themeSyncing = true;
-			try { syncDarkMode(); } finally { themeSyncing = false; }
+			try {
+				syncDarkMode();
+				if (themeObs && themeObs.takeRecords)
+					themeObs.takeRecords();
+			} finally {
+				themeSyncing = false;
+			}
 		};
-		var themeObs = null;
 		if (window.MutationObserver && document.documentElement) {
 			themeObs = new MutationObserver(onThemeChange);
-			themeObs.observe(document.documentElement, { attributes: true, attributeFilter: [ 'data-darkmode', 'class', 'style' ] });
+			themeObs.observe(document.documentElement, { attributes: true, attributeFilter: [ 'data-darkmode', 'style' ] });
 		}
 		var themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 		if (themeMq && themeMq.addEventListener)
@@ -579,8 +593,9 @@ return view.extend({
 		]);
 
 		/* ---- 视图 1：运行概览 ----------------------------------------- */
-		var heroHost = E('div', {});
+		var heroHost = E('div', { 'hidden': true });
 		var metricsHost = E('div', { 'class': 'navp-metrics' });
+		var alertsHost = E('div', { 'hidden': true });
 		var diagHost = E('div', { 'hidden': true });
 		var devicesTbody = E('tbody', {});
 		var devicesCardSub = E('span', { 'class': 'navp-card-sub' }, '');
@@ -618,11 +633,11 @@ return view.extend({
 				E('table', { 'class': 'navp-tbl' }, [
 					E('thead', {}, [
 						E('tr', {}, [
-							E('th', {}, _('设备')),
-							E('th', {}, _('状态')),
-							E('th', { 'class': 'r' }, _('CPU / 内存')),
-							E('th', { 'class': 'r' }, _('温度')),
-							E('th', {}, _('实时详情'))
+							E('th', { 'class': 'c-dev' }, _('设备')),
+							E('th', { 'class': 'c-st' }, _('状态')),
+							E('th', { 'class': 'r c-cm' }, _('CPU / 内存')),
+							E('th', { 'class': 'r c-tmp' }, _('温度')),
+							E('th', { 'class': 'c-det' }, _('实时详情'))
 						])
 					]),
 					devicesTbody
@@ -637,6 +652,7 @@ return view.extend({
 		var overviewPane = E('section', { 'class': 'navp-pane on', 'id': 'navp-pane-overview' }, [
 			heroHost,
 			metricsHost,
+			alertsHost,
 			diagHost,
 			devicesCard
 		]);
@@ -676,6 +692,8 @@ return view.extend({
 		});
 		var logSearchInput = E('input', {
 			'type': 'text',
+			'id': 'navp-log-search',
+			'name': 'navp_log_search',
 			'class': 'navp-ctl',
 			'placeholder': _('关键字过滤日志...')
 		});
@@ -803,41 +821,27 @@ return view.extend({
 				sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		}
 
-		var setJumpBtns = [];
-		for (var si = 0; si < SECTION_META.length; si++) {
-			(function(meta) {
-				setJumpBtns.push(makeBtn({
-					kind: 'link',
-					label: meta.label,
-					onClick: function() { expandAndScrollGroup(meta.id); }
-				}).node);
-			})(SECTION_META[si]);
-		}
-
 		var settingsBar = E('div', { 'class': 'navp-set-bar' }, [
-			E('div', { 'class': 'navp-set-jumps' }, setJumpBtns),
-			E('div', { 'class': 'navp-set-jumps' }, [
-				makeBtn({
-					kind: 'link',
-					label: _('全部展开'),
-					onClick: function() {
-						if (!mapNodeRef) return;
-						var secs = mapNodeRef.querySelectorAll('.cbi-section');
-						for (var i = 0; i < secs.length; i++)
-							setSectionFold(secs[i], false, true);
-					}
-				}).node,
-				makeBtn({
-					kind: 'link',
-					label: _('全部收起'),
-					onClick: function() {
-						if (!mapNodeRef) return;
-						var secs = mapNodeRef.querySelectorAll('.cbi-section');
-						for (var i = 0; i < secs.length; i++)
-							setSectionFold(secs[i], true, true);
-					}
-				}).node
-			])
+			makeBtn({
+				kind: 'link',
+				label: _('全部展开'),
+				onClick: function() {
+					if (!mapNodeRef) return;
+					var secs = mapNodeRef.querySelectorAll('.cbi-section');
+					for (var i = 0; i < secs.length; i++)
+						setSectionFold(secs[i], false, true);
+				}
+			}).node,
+			makeBtn({
+				kind: 'link',
+				label: _('全部收起'),
+				onClick: function() {
+					if (!mapNodeRef) return;
+					var secs = mapNodeRef.querySelectorAll('.cbi-section');
+					for (var i = 0; i < secs.length; i++)
+						setSectionFold(secs[i], true, true);
+				}
+			}).node
 		]);
 
 		var settingsMapHost = E('div', {});
@@ -1165,31 +1169,40 @@ return view.extend({
 				btnStopSvc.setHidden(true);
 			}
 
-			/* Hero 状态条 */
+			/* Hero 状态条：仅在存在异常、退避、缺失凭据/密钥或需人工处理时显示，避免与 KPI 重复 */
 			clearNode(heroHost);
-			var heroActs = [];
-			if (h.heroAct) {
-				heroActs.push(makeBtn({
-					kind: 'link',
-					label: h.heroAct.label,
-					onClick: h.heroAct.onClick
-				}).node);
+			var hasMissingKey = !!(rpc.nas_enabled && !rpc.nas_key_exists);
+			var showHero = (h.heroTone !== 'ok') || hasMissingKey;
+			heroHost.hidden = !showHero;
+			if (showHero) {
+				var heroActs = [];
+				if (h.heroAct) {
+					heroActs.push(makeBtn({
+						kind: 'link',
+						label: h.heroAct.label,
+						onClick: h.heroAct.onClick
+					}).node);
+				}
+				if (hasMissingKey) {
+					heroActs.push(makeBtn({
+						kind: 'link',
+						icon: 'key',
+						label: _('去生成 NAS 私钥 →'),
+						onClick: function() { gotoTab('settings', 'nas'); }
+					}).node);
+				}
+				var heroMsg = h.heroTone !== 'ok'
+					? h.hero
+					: _('已启用飞牛 NAS 回采，但私钥文件不存在（') + (rpc.nas_key_file || '/etc/nav/nas_ed25519') + _('），NAS 采集已跳过。');
+				var heroCls = h.heroTone !== 'ok' ? h.heroTone : 'warn';
+				heroHost.appendChild(E('div', { 'class': 'navp-hero t-' + heroCls }, [
+					E('div', { 'class': 'navp-hero-left' }, [
+						E('i', { 'class': 'navp-hero-dot ' + heroCls }),
+						E('span', { 'class': 'navp-hero-text' }, heroMsg)
+					]),
+					heroActs.length ? E('div', { 'class': 'navp-hero-acts' }, heroActs) : ''
+				]));
 			}
-			if (rpc.nas_enabled && !rpc.nas_key_exists) {
-				heroActs.push(makeBtn({
-					kind: 'link',
-					icon: 'key',
-					label: _('去生成 NAS 私钥 →'),
-					onClick: function() { gotoTab('settings', 'nas'); }
-				}).node);
-			}
-			heroHost.appendChild(E('div', { 'class': 'navp-hero' + (h.heroTone !== 'ok' ? ' t-' + h.heroTone : '') }, [
-				E('div', { 'class': 'navp-hero-left' }, [
-					E('i', { 'class': 'navp-hero-dot ' + (h.tone === 'ok' ? '' : h.tone) }),
-					E('span', { 'class': 'navp-hero-text' }, h.hero)
-				]),
-				heroActs.length ? E('div', { 'class': 'navp-hero-acts' }, heroActs) : ''
-			]));
 
 			/* 4 格 KPI 读数 */
 			clearNode(metricsHost);
@@ -1253,6 +1266,52 @@ return view.extend({
 			metricsHost.appendChild(statCard(_('探针设备'), devVal, onCnt === devList.length && devList.length > 0 ? 'ok' : '', devSub));
 			metricsHost.appendChild(statCard(_('探活与告警'), svcVal, svcCls, svcSubParts.join(' · ')));
 
+			/* 活跃告警明细卡（有告警时展开展示具体设备与原因） */
+			clearNode(alertsHost);
+			var activeAlerts = (rt && Array.isArray(rt.alerts)) ? rt.alerts : [];
+			var totalAlerts = (rt && rt.alerts_count) ? rt.alerts_count : activeAlerts.length;
+			if (totalAlerts > 0) {
+				alertsHost.hidden = false;
+				var hasCrit = false;
+				var alertRows = [];
+				for (var ai = 0; ai < activeAlerts.length; ai++) {
+					var al = activeAlerts[ai];
+					var isCrit = al.severity === 'critical';
+					if (isCrit)
+						hasCrit = true;
+					alertRows.push(E('div', { 'class': 'navp-alert-row' }, [
+						E('div', { 'class': 'navp-alert-main' }, [
+							makePill(isCrit ? _('严重') : _('告警'), isCrit ? 'bad' : 'warn'),
+							E('span', { 'class': 'navp-alert-dev' }, al.device || _('未知设备')),
+							E('span', { 'class': 'navp-alert-msg' }, al.message || al.rule || '')
+						])
+					]));
+				}
+				if (!alertRows.length) {
+					alertRows.push(E('div', { 'class': 'navp-alert-row' }, [
+						E('span', { 'class': 'navp-alert-msg' }, _('当前有 ') + totalAlerts + _(' 条活跃告警，等待下一轮状态刷新同步明细。'))
+					]));
+				}
+				alertsHost.appendChild(E('article', {
+					'class': 'navp-card navp-alerts-card' + (hasCrit ? ' is-crit' : '')
+				}, [
+					E('div', { 'class': 'navp-card-h' }, [
+						E('div', { 'style': 'display:flex;align-items:center;gap:8px;' }, [
+							E('h2', {}, _('当前活跃告警')),
+							makePill(totalAlerts + _(' 条'), hasCrit ? 'bad' : 'warn')
+						]),
+						makeBtn({
+							kind: 'link sm',
+							label: _('调整告警阈值 →'),
+							onClick: function() { gotoTab('settings', 'thresholds'); }
+						}).node
+					]),
+					E('div', { 'class': 'navp-alert-list' }, alertRows)
+				]));
+			} else {
+				alertsHost.hidden = true;
+			}
+
 			/* 探针明细表 */
 			clearNode(devicesTbody);
 			devicesCardSub.textContent = (rt && rt.updated_at) ? (_('状态更新于 ') + formatRelativeMs(rt.updated_at)) : '';
@@ -1260,7 +1319,7 @@ return view.extend({
 			var kindNames = { router: _('路由器'), nas: 'NAS', service: _('服务'), other: _('设备') };
 			if (devList.length === 0) {
 				devicesTbody.appendChild(E('tr', {}, [
-					E('td', { 'colspan': '5', 'class': 'dim', 'style': 'text-align:center;padding:20px;' },
+					E('td', { 'colspan': '5', 'class': 'dim c-empty', 'style': 'text-align:center;padding:20px;' },
 						state.svc.running ? _('正在等待首轮探针采样...') : _('采集器未运行，暂无探针数据'))
 				]));
 			} else {
@@ -1295,14 +1354,14 @@ return view.extend({
 						detailParts.push(d.version);
 
 					devicesTbody.appendChild(E('tr', {}, [
-						E('td', {}, [
+						E('td', { 'class': 'c-dev' }, [
 							E('span', { 'class': 'navp-dev-name' }, d.name || d.id),
 							E('span', { 'class': 'navp-dev-kind' }, kindNames[d.kind] || d.kind)
 						]),
-						E('td', {}, [ makePill(sText, sTone) ]),
-						E('td', { 'class': 'r mono' }, cmParts.length ? cmParts.join(' / ') : '—'),
-						E('td', { 'class': 'r mono' }, tempStr),
-						E('td', { 'class': 'dim' }, detailParts.length ? detailParts.join(' · ') : '—')
+						E('td', { 'class': 'c-st' }, [ makePill(sText, sTone) ]),
+						E('td', { 'class': 'r mono c-cm' }, cmParts.length ? cmParts.join(' / ') : '—'),
+						E('td', { 'class': 'r mono c-tmp' }, tempStr),
+						E('td', { 'class': 'dim c-det' }, detailParts.length ? detailParts.join(' · ') : '—')
 					]));
 				}
 			}
@@ -1310,14 +1369,14 @@ return view.extend({
 			/* 若启用了 NAS 但缺少私钥，在表尾加一条明确指引行 */
 			if (rpc.nas_enabled && !rpc.nas_key_exists) {
 				devicesTbody.appendChild(E('tr', {}, [
-					E('td', {}, [
+					E('td', { 'class': 'c-dev' }, [
 						E('span', { 'class': 'navp-dev-name' }, _('飞牛 NAS')),
 						E('span', { 'class': 'navp-dev-kind' }, 'NAS')
 					]),
-					E('td', {}, [ makePill(_('已跳过'), 'warn') ]),
-					E('td', { 'class': 'r dim' }, '—'),
-					E('td', { 'class': 'r dim' }, '—'),
-					E('td', {}, [
+					E('td', { 'class': 'c-st' }, [ makePill(_('已跳过'), 'warn') ]),
+					E('td', { 'class': 'r dim c-cm' }, '—'),
+					E('td', { 'class': 'r dim c-tmp' }, '—'),
+					E('td', { 'class': 'c-det' }, [
 						E('span', { 'class': 'warn' }, _('私钥文件不存在：') + (rpc.nas_key_file || '/etc/nav/nas_ed25519') + '  '),
 						makeBtn({
 							kind: 'link sm',
@@ -1420,6 +1479,18 @@ return view.extend({
 			logIssueBtn.setToggle(state.logOnlyIssue, true);
 		}
 
+		function formatLogLine(raw) {
+			var s = String(raw || '');
+			/* 剥离 logread 与 Go log 双重重复前缀，只保留清晰的单时间戳 */
+			var m = /nav-collector\[\d+\]:\s*(\d{4}\/(\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}))\s+(.*)$/.exec(s);
+			if (m)
+				return m[2].replace('/', '-') + '  ' + m[3];
+			var m2 = /^[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+(\d{2}:\d{2}:\d{2})\s+\d{4}\s+\S+\s+nav[^:]*:\s*(.*)$/.exec(s);
+			if (m2)
+				return m2[1] + '  ' + m2[2];
+			return s;
+		}
+
 		function paintLogs() {
 			clearNode(logBox);
 			var allLines = state.logsRaw ? String(state.logsRaw).split(/\r?\n/).filter(Boolean) : [];
@@ -1436,7 +1507,7 @@ return view.extend({
 			var frag = document.createDocumentFragment();
 			for (var i = 0; i < lines.length; i++) {
 				var tone = logLineTone(lines[i]);
-				frag.appendChild(E('div', { 'class': 'navp-logline' + (tone ? ' ' + tone : '') }, lines[i]));
+				frag.appendChild(E('div', { 'class': 'navp-logline' + (tone ? ' ' + tone : '') }, formatLogLine(lines[i])));
 			}
 			logBox.appendChild(frag);
 			if (state.logFollow)
@@ -1787,6 +1858,8 @@ return view.extend({
 		o.renderWidget = function(section_id) {
 			keyStatusWrap = E('span', {});
 			keyPubArea = E('textarea', {
+				'id': 'navp-nas-pubkey',
+				'name': 'navp_nas_pubkey',
 				'readonly': 'readonly',
 				'rows': 2,
 				'data-nav-ignore': '1',
@@ -1951,6 +2024,12 @@ return view.extend({
 			}
 
 			applyFieldHelp(mapEl);
+			/* 给开关行加标记，供手机端单行横排对齐 */
+			var allVals = mapEl.querySelectorAll('.cbi-value');
+			for (var vi = 0; vi < allVals.length; vi++) {
+				if (allVals[vi].querySelector('.cbi-value-field input[type="checkbox"]'))
+					allVals[vi].classList.add('navp-flag-row');
+			}
 			settingsMapHost.appendChild(mapEl);
 			snapshotAllRows();
 			mapEl.addEventListener('input', scheduleDirtyCheck, true);

@@ -51,6 +51,14 @@ type ServiceSummary struct {
 	FailedNames []string `json:"failed_names,omitempty"`
 }
 
+type AlertSummary struct {
+	ID       string `json:"id"`
+	Device   string `json:"device"`
+	Rule     string `json:"rule"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+}
+
 type RuntimeStatus struct {
 	Version      string                `json:"version"`
 	PID          int                   `json:"pid"`
@@ -68,6 +76,7 @@ type RuntimeStatus struct {
 	Devices      []DeviceStatusSummary `json:"devices,omitempty"`
 	Services     ServiceSummary        `json:"services"`
 	AlertsCount  int                   `json:"alerts_count"`
+	Alerts       []AlertSummary        `json:"alerts,omitempty"`
 }
 
 type TestOnceResult struct {
@@ -82,11 +91,12 @@ type TestOnceResult struct {
 	Devices       []DeviceStatusSummary `json:"devices"`
 	Services      ServiceSummary        `json:"services"`
 	AlertsCount   int                   `json:"alerts_count"`
+	Alerts        []AlertSummary        `json:"alerts,omitempty"`
 }
 
-func summarizeSnapshot(snap *metrics.Snapshot, selfID string) (trafficIface string, wanMasked []string, devs []DeviceStatusSummary, svcs ServiceSummary, alertsCnt int) {
+func summarizeSnapshot(snap *metrics.Snapshot, selfID string) (trafficIface string, wanMasked []string, devs []DeviceStatusSummary, svcs ServiceSummary, alerts []AlertSummary) {
 	if snap == nil {
-		return "", nil, nil, ServiceSummary{}, 0
+		return "", nil, nil, ServiceSummary{}, nil
 	}
 	if len(snap.WanIPs) > 0 {
 		wanMasked = make([]string, 0, len(snap.WanIPs))
@@ -152,8 +162,24 @@ func summarizeSnapshot(snap *metrics.Snapshot, selfID string) (trafficIface stri
 			}
 		}
 	}
-	alertsCnt = len(snap.Alerts)
-	return trafficIface, wanMasked, devs, svcs, alertsCnt
+	if len(snap.Alerts) > 0 {
+		limit := len(snap.Alerts)
+		if limit > 20 {
+			limit = 20
+		}
+		alerts = make([]AlertSummary, 0, limit)
+		for i := 0; i < limit; i++ {
+			a := snap.Alerts[i]
+			alerts = append(alerts, AlertSummary{
+				ID:       a.ID,
+				Device:   a.Device,
+				Rule:     a.Rule,
+				Severity: a.Severity,
+				Message:  a.Message,
+			})
+		}
+	}
+	return trafficIface, wanMasked, devs, svcs, alerts
 }
 
 func writeStatusFile(path string, st RuntimeStatus) error {

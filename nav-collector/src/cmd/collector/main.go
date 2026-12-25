@@ -115,7 +115,7 @@ func main() {
 			snap = lastSnap
 			lastSnapMu.Unlock()
 		}
-		trafficIface, wanMasked, devs, svcs, alertsCnt := summarizeSnapshot(snap, cfg.Self.ID)
+		trafficIface, wanMasked, devs, svcs, activeAlerts := summarizeSnapshot(snap, cfg.Self.ID)
 		if trafficIface == "" {
 			trafficIface = cfg.Self.TrafficIface
 		}
@@ -140,7 +140,8 @@ func main() {
 			Remote:       getRemoteInfo(),
 			Devices:      devs,
 			Services:     svcs,
-			AlertsCount:  alertsCnt,
+			AlertsCount:  len(activeAlerts),
+			Alerts:       activeAlerts,
 		}
 		if err := writeStatusFile(*statusPath, st); err != nil {
 			log.Printf("status-file: 写入失败: %v", err)
@@ -189,6 +190,7 @@ func main() {
 				var rc remoteConfig
 				if err := json.NewDecoder(resp.Body).Decode(&rc); err == nil {
 					remoteMu.Lock()
+					changed := !remoteInfo.LastFetchOK || rc.ConfigVersion != remote.ConfigVersion || len(rc.Checks) != len(remote.Checks)
 					remote = rc
 					remoteMu.Unlock()
 					if rc.Thresholds != nil {
@@ -217,7 +219,9 @@ func main() {
 						LastFetchOK:   true,
 						LastFetchAt:   time.Now().UnixMilli(),
 					})
-					log.Printf("remote-config: 已更新 (v%v, %d 个探活目标)", rc.ConfigVersion, len(rc.Checks))
+					if changed {
+						log.Printf("remote-config: 已同步 (v%.0f, %d 个探活目标)", rc.ConfigVersion, len(rc.Checks))
+					}
 				}
 			} else if resp.StatusCode >= 300 {
 				setRemoteInfo(RemoteInfo{
@@ -455,7 +459,7 @@ func main() {
 		snap := collect(true)
 		ver, pushErr := pusher.SendNow(snap)
 		flushStatus(snap)
-		trafficIface, wanMasked, devs, svcs, alertsCnt := summarizeSnapshot(snap, cfg.Self.ID)
+		trafficIface, wanMasked, devs, svcs, activeAlerts := summarizeSnapshot(snap, cfg.Self.ID)
 		res := TestOnceResult{
 			OK:            pushErr == nil,
 			ElapsedMs:     time.Since(t0).Milliseconds(),
@@ -466,7 +470,8 @@ func main() {
 			WanIPsMasked:  wanMasked,
 			Devices:       devs,
 			Services:      svcs,
-			AlertsCount:   alertsCnt,
+			AlertsCount:   len(activeAlerts),
+			Alerts:        activeAlerts,
 		}
 		if pushErr != nil {
 			res.PushError = pushErr.Error()

@@ -284,9 +284,10 @@
 }
 
 .navp .navp-btn.is-on {
-	background: var(--nav-primary-strong);
-	border-color: var(--nav-primary-strong);
-	color: var(--nav-on-primary);
+	background: var(--nav-ok-bg);
+	border-color: color-mix(in srgb, var(--nav-ok) 42%, var(--nav-line));
+	color: var(--nav-ok);
+	font-weight: 600;
 }
 
 .navp .navp-btn.is-warn {
@@ -347,6 +348,12 @@
 	border-bottom: 1px solid var(--nav-line);
 	margin: 0 0 18px;
 	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+}
+
+.navp-tabs::-webkit-scrollbar {
+	display: none;
 }
 
 .navp-tab {
@@ -355,8 +362,7 @@
 	background: transparent;
 	border: 0;
 	border-bottom: 2px solid transparent;
-	margin-bottom: -1px;
-	padding: 10px 2px 9px;
+	padding: 10px 2px 8px;
 	font-family: inherit;
 	font-size: 14px;
 	font-weight: 500;
@@ -581,6 +587,56 @@
 	white-space: nowrap;
 }
 
+.navp-tbl td.c-tmp,
+.navp-tbl th.c-tmp {
+	padding-right: 22px;
+}
+
+/* 活跃告警明细卡 */
+.navp-alerts-card {
+	border-left: 3px solid var(--nav-warn);
+}
+
+.navp-alerts-card.is-crit {
+	border-left-color: var(--nav-bad);
+}
+
+.navp-alert-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.navp-alert-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 8px 12px;
+	border-radius: var(--nav-r-md);
+	background: var(--nav-surface-low);
+	border: 1px solid var(--nav-line);
+	font-size: 13px;
+}
+
+.navp-alert-main {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	min-width: 0;
+}
+
+.navp-alert-dev {
+	font-weight: 600;
+}
+
+.navp-alert-msg {
+	color: var(--nav-muted);
+	word-break: break-word;
+}
+
 .navp-dev-name {
 	font-weight: 600;
 }
@@ -744,10 +800,10 @@
 .navp-set-bar {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
+	justify-content: flex-end;
+	gap: 8px;
 	flex-wrap: wrap;
-	margin-bottom: 14px;
+	margin-bottom: 12px;
 }
 
 .navp-set-jumps {
@@ -850,10 +906,75 @@
 	min-height: 34px;
 }
 
-.navp #navp-pane-settings .cbi-value-field .control-group > button.cbi-button-neutral {
-	background-color: #64748b;
-	border-color: #64748b;
-	color: #fff;
+.navp #navp-pane-settings input[type="checkbox"] {
+	width: 18px;
+	height: 18px;
+	margin: 6px 0 0;
+	accent-color: var(--nav-primary-strong);
+	cursor: pointer;
+}
+
+/* 统一密码组合框全宽与显示密码按钮（修复 FanchmWrt inline-flex 半宽与空白按钮） */
+#view .navp[class] #navp-pane-settings .cbi-value-field .control-group {
+	display: flex;
+	align-items: stretch;
+	width: 100%;
+	max-width: 100%;
+	gap: 0;
+}
+
+#view .navp[class] #navp-pane-settings .cbi-value-field .control-group > input {
+	flex: 1 1 auto;
+	min-width: 0;
+	width: auto;
+	border-top-right-radius: 0;
+	border-bottom-right-radius: 0;
+}
+
+#view .navp[class] #navp-pane-settings .cbi-value-field .control-group > button.cbi-button-neutral {
+	flex: 0 0 36px;
+	width: 36px;
+	min-width: 36px;
+	min-height: 34px;
+	margin: 0;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 16px;
+	line-height: 1;
+	background-color: var(--nav-surface-mid);
+	border: 1px solid var(--nav-line-strong);
+	border-left: 0;
+	border-radius: 0 var(--nav-r-sm) var(--nav-r-sm) 0;
+	color: inherit;
+	box-shadow: none;
+}
+
+#view .navp[class] #navp-pane-settings .cbi-value-field .control-group > button.cbi-button-neutral:hover {
+	background-color: var(--nav-line);
+}
+
+/* 统一 LuCI cbi-dropdown 为全宽扁平外观（去除 FanchmWrt 210px 灰渐变） */
+#view .navp[class] #navp-pane-settings .cbi-value-field .cbi-dropdown {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-width: 0;
+	max-width: 100%;
+	min-height: 34px;
+	height: auto;
+	background-color: var(--nav-card);
+	background-image: none;
+	border: 1px solid var(--nav-line-strong);
+	border-radius: var(--nav-r-sm);
+	color: inherit;
+	box-shadow: none;
+}
+
+#view .navp[class] #navp-pane-settings .cbi-value-field .cbi-dropdown > ul {
+	flex: 1 1 auto;
+	min-width: 0;
 }
 
 /* 字段说明折叠到 ? 按钮后（免疫 Argon <=600 强制展开） */
@@ -881,6 +1002,7 @@
 }
 
 .navp .navp-help-q {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -1011,6 +1133,7 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		column-gap: 28px;
+		row-gap: 4px;
 	}
 	#view .navp[class] #navp-pane-settings .cbi-section:not(.is-fold) .cbi-section-node > .cbi-value {
 		display: grid;
@@ -1018,15 +1141,14 @@
 		column-gap: 12px;
 		align-items: start;
 		min-width: 0;
-	}
-	#view .navp[class] #navp-pane-settings .cbi-section:not(.is-fold) .cbi-section-node > .cbi-value:nth-child(1),
-	#view .navp[class] #navp-pane-settings .cbi-section:not(.is-fold) .cbi-section-node > .cbi-value:nth-child(2) {
 		border-top: 0;
-		padding-top: 2px;
+		padding: 8px 0;
 	}
 	/* SSH 密钥管理面板横跨整行 */
 	#view .navp[class] #navp-pane-settings .cbi-section:not(.is-fold) .cbi-section-node > .cbi-value[data-name="_keygen_mgr"] {
 		grid-column: 1 / -1;
+		padding-top: 12px;
+		border-top: 1px solid var(--nav-line);
 	}
 	#view .navp[class] #navp-pane-settings .cbi-section:not(.is-fold) .cbi-value-title {
 		grid-column: 1;
@@ -1054,9 +1176,11 @@
 
 @media (min-width: 768px) and (max-width: 1199px) {
 	#view .navp[class] #navp-pane-settings .cbi-value-field input:not([type="checkbox"]):not([type="radio"]),
-	#view .navp[class] #navp-pane-settings .cbi-value-field select {
+	#view .navp[class] #navp-pane-settings .cbi-value-field select,
+	#view .navp[class] #navp-pane-settings .cbi-value-field .control-group,
+	#view .navp[class] #navp-pane-settings .cbi-value-field .cbi-dropdown {
 		width: 100%;
-		max-width: 420px;
+		max-width: 460px;
 	}
 }
 
@@ -1072,11 +1196,15 @@
 		width: 100%;
 		margin-left: 0;
 	}
-	.navp-head-acts .navp-btn {
-		min-height: 42px;
+	.navp-chips {
+		flex: 1 1 100%;
+		min-height: 32px;
 	}
-	.navp-head-acts .navp-btn.primary {
-		margin-left: auto;
+	.navp-head-acts > .navp-btn {
+		flex: 1 1 0;
+		min-height: 42px;
+		margin-left: 0;
+		padding: 6px 10px;
 	}
 	.navp-metrics {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1091,15 +1219,87 @@
 	.navp-card {
 		padding: 14px;
 	}
+	/* 手机端探针表改堆叠卡片行，彻底消除横向滚动裁切 */
+	.navp-tbl-wrap {
+		border: 0;
+		border-radius: 0;
+		overflow: visible;
+	}
+	.navp-tbl,
+	.navp-tbl tbody {
+		display: block;
+		width: 100%;
+	}
+	.navp-tbl thead {
+		display: none;
+	}
+	.navp-tbl tbody tr {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 6px 10px;
+		padding: 12px 2px;
+		border-bottom: 1px solid var(--nav-line);
+	}
+	.navp-tbl tbody tr:last-child {
+		border-bottom: 0;
+	}
+	.navp-tbl tbody td {
+		border: 0;
+		padding: 0;
+		text-align: left;
+		white-space: normal;
+	}
+	.navp-tbl td.c-dev { grid-column: 1; grid-row: 1; }
+	.navp-tbl td.c-st { grid-column: 2; grid-row: 1; justify-self: end; }
+	.navp-tbl td.c-cm { grid-column: 1; grid-row: 2; font-size: 12px; color: var(--nav-muted); }
+	.navp-tbl td.c-tmp { grid-column: 2; grid-row: 2; justify-self: end; font-size: 12px; padding-right: 0; }
+	.navp-tbl td.c-det { grid-column: 1 / -1; grid-row: 3; font-size: 12px; line-height: 1.5; }
+	.navp-tbl td.c-empty { grid-column: 1 / -1; }
+
 	.navp #navp-pane-settings .cbi-section {
 		padding: 14px;
 	}
+	/* 手机端开关行单行横排：左侧标题+?，右侧复选框 */
+	.navp #navp-pane-settings .cbi-value.navp-flag-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 8px 12px;
+	}
+	.navp #navp-pane-settings .cbi-value.navp-flag-row > .cbi-value-title {
+		width: auto;
+		margin: 0;
+		padding: 0;
+		text-align: left;
+	}
+	.navp #navp-pane-settings .cbi-value.navp-flag-row > .cbi-value-field {
+		width: auto;
+		margin: 0;
+	}
+	.navp #navp-pane-settings .cbi-value.navp-flag-row input[type="checkbox"] {
+		width: 20px;
+		height: 20px;
+		margin: 0;
+	}
+	.navp .navp-help-q::after {
+		content: '';
+		position: absolute;
+		inset: -12px;
+	}
 	.navp #navp-pane-settings input:not([type="checkbox"]):not([type="radio"]),
 	.navp #navp-pane-settings select,
-	.navp #navp-pane-settings textarea {
+	.navp #navp-pane-settings textarea,
+	#view .navp[class] #navp-pane-settings .cbi-value-field .cbi-dropdown {
 		font-size: 16px;
 		min-height: 42px;
 		width: 100%;
+	}
+	#view .navp[class] #navp-pane-settings .cbi-value-field .control-group > button.cbi-button-neutral {
+		flex: 0 0 42px;
+		width: 42px;
+		min-width: 42px;
+		min-height: 42px;
 	}
 	.navp-savebar {
 		bottom: 8px;
@@ -1155,9 +1355,17 @@ html.navp-dark .navp[class] #navp-pane-settings input[type="checkbox"] {
 
 html.navp-dark .navp[class] #navp-pane-settings input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
 html.navp-dark .navp[class] #navp-pane-settings select,
-html.navp-dark .navp[class] #navp-pane-settings textarea {
+html.navp-dark .navp[class] #navp-pane-settings textarea,
+html.navp-dark .navp[class] #navp-pane-settings .cbi-value-field .cbi-dropdown {
 	background-color: var(--nav-surface-low);
 	box-shadow: inset 0 0 0 1px var(--nav-line-strong);
+	color: #F3F4F6;
+}
+
+html.navp-dark .navp[class] #navp-pane-settings .cbi-dropdown[open] > ul.dropdown {
+	background-color: var(--nav-card);
+	border-color: var(--nav-line-strong);
+	color: #F3F4F6;
 }
 
 @media (prefers-reduced-motion: reduce) {
