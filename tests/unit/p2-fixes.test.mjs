@@ -103,3 +103,14 @@ test('P2-3 & P2-4 诊断、ucode 退出码、verify_stats 通用偶数中位数�
 	// C-3: init.d ps w 回退 ps
 	assert.match(INITD, /ps w 2>\/dev\/null \|\| ps 2>\/dev\/null/, 'init.d 应兼容无 w 参数的精简 BusyBox ps');
 });
+
+test('r244 无 su 时 run_probe 回退 start-stop-daemon 且 bypass_check 不假报 exempt', () => {
+	assert.match(ENG, /SSD_BIN=\$\(find_bin start-stop-daemon /, '引擎应探测 start-stop-daemon 路径');
+	const rp = ENG.slice(ENG.indexOf('run_probe() {'), ENG.indexOf('\n}\n', ENG.indexOf('run_probe() {')));
+	assert.match(rp, /elif \[ -n "\$C_PUSER" \] && \[ -n "\$SSD_BIN" \]; then/, '无 su 时应进入 start-stop-daemon 分支');
+	assert.match(rp, /"\$SSD_BIN" -S -p \/dev\/null -c "\$C_PUSER" -x \/bin\/sh -- -c "\$1" <\/dev\/null/, 'start-stop-daemon 应使用 -p /dev/null -c 并关闭 stdin');
+	const bc = ENG.slice(ENG.indexOf('bypass_check() {'), ENG.indexOf('\n}\n', ENG.indexOf('bypass_check() {')));
+	assert.match(bc, /\[ -n "\$\{SU_BIN:-\}" \] \|\| \[ -n "\$\{SSD_BIN:-\}" \]/, 'bypass_check 只有在确实能切换探测身份时才返回 exempt');
+	const dg = ENG.slice(ENG.indexOf('do_diag() {'), ENG.indexOf('\n}\n', ENG.indexOf('do_diag() {')));
+	assert.match(dg, /"ssd":"%s"/, 'do_diag 应输出 ssd 路径字段');
+});

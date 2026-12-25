@@ -125,6 +125,7 @@ done
 
 UCI_BIN=$(find_bin uci /sbin/uci /usr/sbin/uci /bin/uci /usr/bin/uci || true)
 SU_BIN=$(find_bin su /sbin/su /usr/sbin/su /bin/su /usr/bin/su || true)
+SSD_BIN=$(find_bin start-stop-daemon /sbin/start-stop-daemon /usr/sbin/start-stop-daemon /bin/start-stop-daemon /usr/bin/start-stop-daemon || true)
 CURL_BIN=$(find_bin curl /usr/bin/curl /bin/curl /usr/sbin/curl /sbin/curl || true)
 JQ_BIN=$(find_bin jq /usr/bin/jq /bin/jq /usr/sbin/jq /sbin/jq || true)
 HAS_UCI=0
@@ -2222,13 +2223,19 @@ bypass_check() {
 		oc_any=$("$UCI_BIN" -q get openclash.config.enable 2>/dev/null || true)
 	fi
 	[ "${oc_self:-}" = 0 ] && { printf 'not_needed\n'; return 0; }
-	# 两条链里任一条给了 65534 豁免，就说明探测身份确实直连。
+	# 两条链里任一条给了 65534 豁免，就说明代理侧给 nobody 留了直连规则；
+	# 但前提是本机真的能切到探测身份（配了 C_PUSER 且有 su 或 start-stop-daemon），
+	# 否则 run_probe 会退回 root 发包，并不会命中 65534 规则，不能假报 exempt（r244）。
 	# nft 的打印形态在不同版本里是 `meta skgid 65534` 或 `meta skgid == 65534`，
 	# 两种都认；skuid 是同一件事的用户维度写法。
 	for ch in openclash_output openclash_mangle_output; do
 		if "$nft_bin" list chain inet fw4 "$ch" 2>/dev/null | \
 			grep -Eq 'sk[ug]id[[:space:]]*(==[[:space:]]*)?65534'; then
-			printf 'exempt\n'
+			if [ -n "${C_PUSER:-}" ] && { [ -n "${SU_BIN:-}" ] || [ -n "${SSD_BIN:-}" ]; }; then
+				printf 'exempt\n'
+			else
+				printf 'absent\n'
+			fi
 			return 0
 		fi
 	done
@@ -2263,8 +2270,12 @@ run_probe() { # $1 = 交给 shell 执行的命令串
 	# stdin 一定要掐掉：busybox 的 su 会吃掉继承来的 stdin。用 `sh -s < 脚本`
 	# 这种方式调用时，第一条探测就把脚本剩下的部分吞了，后面几轮静默不执行；
 	# 从管道/rpcd 调用同样有这颗雷。
+	# OpenWrt 25.12 默认不带 su（shadow-su 非必装），无 su 时回落到固件自带的
+	# start-stop-daemon（-p /dev/null 跳过单实例匹配，-c 会同时切 uid 和主组 gid=65534）。
 	if [ -n "$C_PUSER" ] && [ -n "$SU_BIN" ]; then
 		"$SU_BIN" -s /bin/sh "$C_PUSER" -c "$1" </dev/null
+	elif [ -n "$C_PUSER" ] && [ -n "$SSD_BIN" ]; then
+		"$SSD_BIN" -S -p /dev/null -c "$C_PUSER" -x /bin/sh -- -c "$1" </dev/null
 	else
 		sh -c "$1" </dev/null
 	fi
@@ -3921,6 +3932,9 @@ do_run() {
 	# 代理旁路自检（r88，只读）：探测身份（默认 nobody）到底有没有被判给「直连」。
 	# 放在最前面是因为它是这一整轮数字成立的前提；任何异常都不影响主流程，
 	# 拿不到结论就记 unknown。绝不改任何代理配置、不停任何服务。
+	if [ -n "$C_PUSER" ] && [ -z "$SU_BIN" ] && [ -z "$SSD_BIN" ]; then
+		log "探测身份：未找到 su 或 start-stop-daemon，无法切换到 $C_PUSER，将退回当前身份发起探测"
+	fi
 	BYPASS=$(bypass_check 2>/dev/null || true)
 	case "${BYPASS:-}" in
 		exempt)     log '代理旁路自检：探测身份已被代理豁免（直连），本轮数字可信' ;;
@@ -4615,8 +4629,8 @@ do_diag() {
 	_st_state=''
 	[ -s "$SENTINEL_STATE" ] && _st_state=$(head -n 1 "$SENTINEL_STATE" 2>/dev/null | tr '\t' ' ')
 	_keep_pct=$(cfg_range dns_keep_pct 15 0 50)
-	printf '{"has_uci":%s,"uci":"%s","su":"%s","curl":"%s","jq":"%s","devnull_is_chardev":%s,"null_dev":"%s","sink_writable":%s,"run_dir_mode":"%s","sources":%s,"domains":"%s","port":"%s","budget":"%s","official":"%s","reuse":"%s","colo":"%s","colo_domain":"%s","canary":"%s","probe_user":"%s","speed":"%s","speed_count":"%s","speed_bytes":"%s","speed_domain":"%s","schedule_mode":"%s","interval":"%s","daily_times":"%s","upload":"%s","logkb":"%s","log_bytes":"%s","run_dir":"%s","etc_dir":"%s","uci_show":"%s","uci_get_probe_port":"%s","uci_get_rc":%s,"uci_list_raw":"%s","dns_sync":%s,"apply_dns":"%s","apply_dns_ok":%s,"dns_targets_set":%s,"dns_targets":"%s","dns_last_rc":%s,"dns_last_at":"%s","dns_last_msg":"%s","subnet_memory":%s,"subnet_mem_count":%s,"sentinel_enabled":%s,"sentinel_interval_min":%s,"sentinel_state":"%s","dns_keep_pct":%s}\n' \
-		"$HAS_UCI" "$(json_str "${UCI_BIN:-}")" "$(json_str "${SU_BIN:-}")" \
+	printf '{"has_uci":%s,"uci":"%s","su":"%s","ssd":"%s","curl":"%s","jq":"%s","devnull_is_chardev":%s,"null_dev":"%s","sink_writable":%s,"run_dir_mode":"%s","sources":%s,"domains":"%s","port":"%s","budget":"%s","official":"%s","reuse":"%s","colo":"%s","colo_domain":"%s","canary":"%s","probe_user":"%s","speed":"%s","speed_count":"%s","speed_bytes":"%s","speed_domain":"%s","schedule_mode":"%s","interval":"%s","daily_times":"%s","upload":"%s","logkb":"%s","log_bytes":"%s","run_dir":"%s","etc_dir":"%s","uci_show":"%s","uci_get_probe_port":"%s","uci_get_rc":%s,"uci_list_raw":"%s","dns_sync":%s,"apply_dns":"%s","apply_dns_ok":%s,"dns_targets_set":%s,"dns_targets":"%s","dns_last_rc":%s,"dns_last_at":"%s","dns_last_msg":"%s","subnet_memory":%s,"subnet_mem_count":%s,"sentinel_enabled":%s,"sentinel_interval_min":%s,"sentinel_state":"%s","dns_keep_pct":%s}\n' \
+		"$HAS_UCI" "$(json_str "${UCI_BIN:-}")" "$(json_str "${SU_BIN:-}")" "$(json_str "${SSD_BIN:-}")" \
 		"$(json_str "${CURL_BIN:-}")" "$(json_str "${JQ_BIN:-}")" \
 		"$([ -c /dev/null ] && printf 1 || printf 0)" "$(json_str "$NULL_DEV")" \
 		"$(sink_writable && printf 1 || printf 0)" \
